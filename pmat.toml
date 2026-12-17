@@ -1,0 +1,14 @@
+# PMAT configuration for Kipu.
+#
+# Only keys pmat reads are listed here (verified by changing them and watching the
+# effective thresholds). Cyclomatic complexity 10 is enforced by .pmat-gates.toml
+# through `pmat quality-gates`; the singular `pmat quality-gate` ignores
+# `max_cyclomatic_complexity` and always uses 30.
+# Coverage (95%) is enforced by `make cov`, SATD by `make satd`.
+
+[quality]
+max_cognitive_complexity = 15
+
+[analysis]
+include = ["crates/**/*.rs"]
+exclude = ["target/**", "tmp/**", "fuzz/**"]

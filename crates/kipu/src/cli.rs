@@ -1,0 +1,442 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Command-line grammar and tracing setup. Each command body lives in `commands`.
+
+use std::fmt;
+use std::path::PathBuf;
+
+use anyhow::Result;
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use kipu_api::operator::MAX_TOKEN_DAYS;
+use tracing_subscriber::EnvFilter;
+
+use crate::cli_lifecycle::{ModelLifecycle, PurgeArgs, TagCommand};
+use crate::remote::{self, RepoRef, Target, DEFAULT_BRANCH};
+
+/// Top-level command line.
+#[derive(Debug, Parser)]
+#[command(
+    name = "kipu",
+    version,
+    about = "Kipu model registry: server and command-line client"
+)]
+pub(crate) struct Cli {
+    /// Options for the remote commands.
+    #[command(flatten)]
+    pub(crate) global: GlobalArgs,
+    /// The command to run.
+    #[command(subcommand)]
+    pub(crate) command: Command,
+}
+
+/// Server address and token. Each one comes from its flag, then its environment variable, then
+/// the configuration file.
+#[derive(Args)]
+pub(crate) struct GlobalArgs {
+    /// Server address as an http or https URL.
+    #[arg(long, global = true, value_name = "URL", env = "KIPU_ENDPOINT")]
+    pub(crate) endpoint: Option<String>,
+    /// Bearer token. Prefer `KIPU_TOKEN` or the configuration file to keep it out of shell history.
+    #[arg(
+        long,
+        global = true,
+        value_name = "TOKEN",
+        env = "KIPU_TOKEN",
+        hide_env_values = true
+    )]
+    pub(crate) token: Option<String>,
+}
+
+impl fmt::Debug for GlobalArgs {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let token = self.token.as_ref().map(|_| "<redacted>");
+        f.debug_struct("GlobalArgs")
+            .field("endpoint", &self.endpoint)
+            .field("token", &token)
+            .finish()
+    }
+}
+
+/// Top-level commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum Command {
+    /// Run the HTTP server.
+    Serve {
+        /// Configuration file. Without it, /etc/kipu/kipu.toml, then ./kipu.toml, then the defaults.
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
+    /// Instance administration.
+    #[command(subcommand)]
+    Admin(AdminCommand),
+    /// Print the version.
+    Version,
+    /// Commands that talk to a Kipu server.
+    #[command(flatten)]
+    Remote(RemoteCommand),
+    /// Exercise a running server end to end and stop at the first failing step.
+    Smoke(SmokeArgs),
+}
+
+/// Administration commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum AdminCommand {
+    /// Create the first administrator and mark setup complete, without the browser wizard.
+    Bootstrap {
+        /// Handle of the administrator account.
+        #[arg(long, value_name = "HANDLE")]
+        handle: String,
+        /// File whose first line is the password. The password is never given on the command line.
+        #[arg(long, value_name = "PATH")]
+        password_file: PathBuf,
+        /// Configuration file, as for `serve`.
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
+    /// Create an API token for an existing account. The secret is printed once, on its own line.
+    Token {
+        /// Handle of the account that owns the token.
+        #[arg(long, value_name = "HANDLE")]
+        handle: String,
+        /// Name of the token, unique for the account.
+        #[arg(long, value_name = "NAME")]
+        name: String,
+        /// Scope that the token grants. Repeat the flag for more than one.
+        #[arg(long = "scope", value_name = "SCOPE", default_value = "models:write")]
+        scopes: Vec<String>,
+        /// Days until the token expires.
+        #[arg(
+            long,
+            value_name = "DAYS",
+            default_value_t = 30,
+            value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_TOKEN_DAYS))
+        )]
+        days: u32,
+        /// Configuration file, as for `serve`.
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
+}
+
+/// Arguments of `smoke`.
+#[derive(Debug, Args)]
+pub(crate) struct SmokeArgs {
+    /// Size of the large file that the smoke test pushes and pulls, in MiB.
+    #[arg(
+        long,
+        value_name = "MIB",
+        default_value_t = 64,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub(crate) large_mib: u32,
+}
+
+/// Commands that talk to a Kipu server through `kipu-client`.
+#[derive(Debug, Subcommand)]
+pub(crate) enum RemoteCommand {
+    /// Show the account behind the token.
+    Whoami,
+    /// Manage model repositories.
+    #[command(subcommand)]
+    Model(ModelCommand),
+    /// Commit a directory as the next revision of a branch.
+    Push(PushArgs),
+    /// Download a revision into a directory. The revision defaults to main.
+    Pull(PullArgs),
+    /// List models, or the files of one revision.
+    Ls(LsArgs),
+    /// Show the history of a branch.
+    Log(LogArgs),
+    /// Manage the tags of a model.
+    #[command(subcommand)]
+    Tag(TagCommand),
+    /// Permanently remove the bytes of one file.
+    Purge(PurgeArgs),
+}
+
+/// Model repository commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum ModelCommand {
+    /// Create a model repository.
+    Create {
+        /// Repository as namespace/name.
+        #[arg(value_name = "NS/NAME", value_parser = remote::parse_repo)]
+        repo: RepoRef,
+        /// Who may see the repository. The server default applies when omitted.
+        #[arg(long, value_enum, value_name = "VISIBILITY")]
+        visibility: Option<VisibilityArg>,
+    },
+    /// Visibility, deletion and restore.
+    #[command(flatten)]
+    Lifecycle(ModelLifecycle),
+}
+
+/// Visibility keywords accepted by `model create` and `model visibility`.
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub(crate) enum VisibilityArg {
+    /// Anyone may read.
+    Public,
+    /// Anyone may browse and read text and cards, but not download the files.
+    ViewOnly,
+    /// Signed-in accounts may read.
+    Internal,
+    /// Only members may read.
+    Private,
+}
+
+impl VisibilityArg {
+    /// The keyword the server expects.
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::ViewOnly => "view_only",
+            Self::Internal => "internal",
+            Self::Private => "private",
+        }
+    }
+}
+
+/// Arguments of `push`.
+#[derive(Debug, Args)]
+pub(crate) struct PushArgs {
+    /// Directory whose files are committed.
+    #[arg(value_name = "PATH", default_value = ".")]
+    pub(crate) path: PathBuf,
+    /// Repository to push to, as namespace/name.
+    #[arg(long, value_name = "NS/NAME", value_parser = remote::parse_repo)]
+    pub(crate) to: RepoRef,
+    /// Branch to move.
+    #[arg(long, value_name = "BRANCH", default_value = DEFAULT_BRANCH)]
+    pub(crate) branch: String,
+    /// Commit message.
+    #[arg(
+        short = 'm',
+        long,
+        value_name = "MESSAGE",
+        default_value = "Update from kipu push"
+    )]
+    pub(crate) message: String,
+}
+
+/// Arguments of `pull`.
+#[derive(Debug, Args)]
+pub(crate) struct PullArgs {
+    /// Repository and optional revision, as namespace/name@revision.
+    #[arg(value_name = "NS/NAME[@REV]", value_parser = remote::parse_target)]
+    pub(crate) target: Target,
+    /// Directory to write into. Defaults to the model name.
+    #[arg(value_name = "DEST")]
+    pub(crate) dest: Option<PathBuf>,
+    /// Replace files at the destination whose content differs.
+    #[arg(long)]
+    pub(crate) force: bool,
+}
+
+/// Arguments of `ls`.
+#[derive(Debug, Args)]
+pub(crate) struct LsArgs {
+    /// Repository and optional revision. Without it, the models are listed.
+    #[arg(value_name = "NS/NAME[@REV]", value_parser = remote::parse_target)]
+    pub(crate) target: Option<Target>,
+}
+
+/// Arguments of `log`.
+#[derive(Debug, Args)]
+pub(crate) struct LogArgs {
+    /// Repository, as namespace/name.
+    #[arg(value_name = "NS/NAME", value_parser = remote::parse_repo)]
+    pub(crate) repo: RepoRef,
+    /// Branch or tag whose history to show.
+    #[arg(long = "ref", value_name = "REF", default_value = DEFAULT_BRANCH)]
+    pub(crate) reference: String,
+    /// Number of revisions to show.
+    #[arg(
+        short = 'n',
+        long,
+        value_name = "COUNT",
+        default_value_t = 20,
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub(crate) count: u32,
+}
+
+/// Parse the arguments, set up logging and run the chosen command.
+pub(crate) async fn run() -> Result<()> {
+    init_tracing();
+    let Cli { global, command } = Cli::parse();
+    match command {
+        Command::Serve { config } => crate::commands::serve(config.as_deref()).await,
+        Command::Admin(AdminCommand::Bootstrap {
+            handle,
+            password_file,
+            config,
+        }) => crate::commands::bootstrap(config.as_deref(), &handle, &password_file).await,
+        Command::Admin(AdminCommand::Token {
+            handle,
+            name,
+            scopes,
+            days,
+            config,
+        }) => crate::commands::admin_token(config.as_deref(), &handle, &name, &scopes, days).await,
+        Command::Version => {
+            crate::commands::version();
+            Ok(())
+        }
+        Command::Remote(remote_command) => crate::commands::remote(&global, remote_command).await,
+        Command::Smoke(args) => crate::commands::smoke(&global, args).await,
+    }
+}
+
+/// Log to stderr, filtered by `RUST_LOG` and defaulting to `info`.
+fn init_tracing() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .try_init();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from(std::iter::once("kipu").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn serve_takes_an_optional_config_path() {
+        let cli = parse(&["serve"]).unwrap();
+        assert!(matches!(cli.command, Command::Serve { config: None }));
+        let cli = parse(&["serve", "--config", "/etc/kipu/kipu.toml"]).unwrap();
+        assert!(matches!(cli.command, Command::Serve { config: Some(_) }));
+    }
+
+    #[test]
+    fn bootstrap_needs_a_handle_and_a_password_file() {
+        let cli = parse(&[
+            "admin",
+            "bootstrap",
+            "--handle",
+            "ada",
+            "--password-file",
+            "/pw",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Admin(AdminCommand::Bootstrap { ref handle, .. }) if handle == "ada"
+        ));
+        assert!(parse(&["admin", "bootstrap", "--handle", "ada"]).is_err());
+        assert!(parse(&["admin", "bootstrap", "--password-file", "/pw"]).is_err());
+    }
+
+    #[test]
+    fn version_is_a_plain_command() {
+        assert!(matches!(
+            parse(&["version"]).unwrap().command,
+            Command::Version
+        ));
+    }
+
+    #[test]
+    fn unknown_commands_are_rejected() {
+        assert!(parse(&["push"]).is_err());
+        assert!(parse(&["admin", "reset-password", "ada"]).is_err());
+    }
+
+    #[test]
+    fn smoke_takes_a_large_file_size_in_mebibytes() {
+        let cli = parse(&["smoke"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Smoke(SmokeArgs { large_mib: 64 })
+        ));
+        let cli = parse(&["smoke", "--large-mib", "33"]).unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Smoke(SmokeArgs { large_mib: 33 })
+        ));
+        assert!(parse(&["smoke", "--large-mib", "0"]).is_err());
+        assert!(parse(&["smoke", "--large-mib", "many"]).is_err());
+    }
+
+    #[test]
+    fn smoke_reads_the_global_endpoint_and_token() {
+        let cli = parse(&[
+            "smoke",
+            "--endpoint",
+            "http://127.0.0.1:8080",
+            "--token",
+            "kipu_t",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.global.endpoint.as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        assert_eq!(cli.global.token.as_deref(), Some("kipu_t"));
+    }
+
+    #[test]
+    fn admin_token_takes_a_handle_and_a_name_and_nothing_else_is_required() {
+        let Command::Admin(AdminCommand::Token {
+            handle,
+            name,
+            scopes,
+            days,
+            config,
+        }) = parse(&["admin", "token", "--handle", "ada", "--name", "ci"])
+            .unwrap()
+            .command
+        else {
+            panic!("expected admin token");
+        };
+        assert_eq!((handle.as_str(), name.as_str()), ("ada", "ci"));
+        assert_eq!(
+            (scopes, days, config),
+            (vec!["models:write".to_owned()], 30, None)
+        );
+        assert!(parse(&["admin", "token", "--handle", "ada"]).is_err());
+        assert!(parse(&["admin", "token", "--name", "ci"]).is_err());
+    }
+
+    #[test]
+    fn admin_token_scope_flag_replaces_the_default_and_can_repeat() {
+        let Command::Admin(AdminCommand::Token { scopes, .. }) = parse(&[
+            "admin",
+            "token",
+            "--handle",
+            "ada",
+            "--name",
+            "ci",
+            "--scope",
+            "models:read",
+            "--scope",
+            "models:write",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("expected admin token");
+        };
+        assert_eq!(scopes, ["models:read", "models:write"]);
+    }
+
+    #[test]
+    fn admin_token_lifetime_is_one_to_the_operator_maximum_of_days() {
+        let days = |value: &str| {
+            parse(&[
+                "admin", "token", "--handle", "ada", "--name", "ci", "--days", value,
+            ])
+            .map(|cli| match cli.command {
+                Command::Admin(AdminCommand::Token { days, .. }) => days,
+                _ => 0,
+            })
+        };
+        assert_eq!(days("1").unwrap(), 1);
+        assert_eq!(days("365").unwrap(), 365);
+        assert!(days("0").is_err());
+        assert!(days("366").is_err());
+        assert!(days("soon").is_err());
+    }
+}

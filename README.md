@@ -1,0 +1,86 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/kipu-logo-dark.gif">
+    <img src="docs/images/kipu-logo-light.gif" alt="The Kipu mark: a ring draws itself, then two cords drop and three knots pop in. The animation repeats." width="128" height="128">
+  </picture>
+</p>
+
+<h1 align="center">Kipu</h1>
+
+<p align="center">
+  <strong>Sovereign AI for the models you host.</strong><br>
+  Your weights, your storage, your rules: no outbound calls, no telemetry, and nothing leaves your network unless you say so.
+</p>
+
+<p align="center">
+  <a href="https://github.com/paiml/kipu/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/paiml/kipu/ci.yml?branch=main&amp;label=tests&amp;logo=github" alt="Tests: status of the CI workflow on main"></a>
+  <a href="https://github.com/paiml/kipu/actions/workflows/fuzz-nightly.yml"><img src="https://img.shields.io/github/actions/workflow/status/paiml/kipu/fuzz-nightly.yml?label=fuzz&amp;logo=github" alt="Fuzz: status of the nightly fuzz workflow"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/rust-1.94%2B-orange?logo=rust" alt="Minimum supported Rust version: 1.94">
+</p>
+
+Kipu (Model Registry and Operations) is a self-hosted registry for machine-learning models. Organizations publish versioned model repositories, and people push and pull them through authenticated APIs. The bytes live on storage the operator owns.
+
+Kipu runs as one Rust binary. The control plane (accounts, permissions, manifests, references) is kept apart from blob storage, so storage can move without touching identity or access control. See [docs/architecture.md](docs/architecture.md) for how it fits together.
+
+## Status
+
+**Pre-alpha.** What works today:
+
+- First-run setup, sign-in, personal API tokens, account settings, and an administration area (totals, users and roles, audit log).
+- Hosting models: create one in the browser or with `kipu model create`, push a directory with `kipu push` (resumable, multi-part, content-addressed), pull it with `kipu pull`, and read its card, files, history and revisions in the browser. Files can also be added in the browser.
+- Branches and tags, visibility levels (including View-only), soft delete with restore, and purging a file's bytes.
+- Browsing and searching models, with a sidebar of categories, libraries, licenses and owners.
+- Blobs on a local path. S3-compatible and SMB storage, organizations, single sign-on and PostgreSQL are not built yet.
+
+## Try it
+
+```sh
+scripts/demo.sh        # a throwaway instance on http://127.0.0.1:8080 with sample models
+```
+
+It signs in as `ada`, creates a token and pushes four sample models with the command-line client, then waits. The password and token are printed at the end. `kipu smoke` checks a running instance end to end.
+
+## Quick start
+
+Requirements: Rust 1.94 or newer. `rust-toolchain.toml` pins the release the project is built and tested with, and rustup installs it for you.
+
+```sh
+cargo run -p kipu -- serve
+```
+
+This starts the server on `127.0.0.1:8080` with a `./data` directory and no configuration file. On the first run:
+
+1. The server writes a one-time unlock token to `{data_dir}/secrets/initial-admin-token` (mode 0600) and prints it once to the log.
+2. Until setup finishes, every route except the unlock page and `/healthz` answers `503`.
+3. The first visit asks for the token, then a short wizard creates the first administrator and confirms the base URL and defaults.
+4. Setup completion deletes the token file and disables the unlock page for the life of the instance.
+
+Containers and CI can skip the wizard with `kipu admin bootstrap --handle {handle} --password-file {path}`. See [docs/operator-guide.md](docs/operator-guide.md) for configuration and operations.
+
+## Layout
+
+The workspace has eight crates: `kipu-core` (shared types and rules), `kipu-meta` (metadata store), `kipu-storage` (blob store), `kipu-api` (HTTP service), `kipu-web` (pages and assets), `kipu-wasm` (browser hashing), `kipu-client` (client library) and `kipu` (the binary). [docs/architecture.md](docs/architecture.md) describes each.
+
+## Development
+
+```sh
+make gate      # format, clippy, debt markers, complexity, tests, pmat enforce
+make cov       # line coverage floor
+make fuzz      # coverage-guided fuzz targets
+make deny      # dependency advisories and licenses
+```
+
+Install pmat once with `cargo install pmat --locked`. [CONTRIBUTING.md](CONTRIBUTING.md) lists the quality bar and the sign-off requirement, and [.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same checks.
+
+## Container image
+
+```sh
+docker build -t kipu .
+```
+
+The image is multi-stage and based on distroless `cc-debian12:nonroot`; CI builds it and checks that it answers `/healthz`. The [Dockerfile](Dockerfile) documents the expected configuration mount.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Every source file carries an SPDX identifier.

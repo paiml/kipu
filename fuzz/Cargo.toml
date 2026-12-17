@@ -1,0 +1,69 @@
+[package]
+name = "kipu-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+# The fuzz crate is its own workspace: it is built with sanitizer flags that the main workspace
+# does not use, and it must never be part of `cargo build --workspace`.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+serde = "1"
+serde_json = "1"
+kipu-core = { path = "../crates/kipu-core" }
+kipu-api = { path = "../crates/kipu-api" }
+kipu-web = { path = "../crates/kipu-web" }
+
+[[bin]]
+name = "fuzz_manifest_decode"
+path = "fuzz_targets/fuzz_manifest_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_manifest_structured"
+path = "fuzz_targets/fuzz_manifest_structured.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_paths_and_names"
+path = "fuzz_targets/fuzz_paths_and_names.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_ids_and_digests"
+path = "fuzz_targets/fuzz_ids_and_digests.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_http_input"
+path = "fuzz_targets/fuzz_http_input.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_wire_bodies"
+path = "fuzz_targets/fuzz_wire_bodies.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_card"
+path = "fuzz_targets/fuzz_card.rs"
+test = false
+doc = false
+bench = false

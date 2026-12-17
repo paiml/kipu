@@ -1,0 +1,6 @@
+# Pinned to one release so a new Rust version never changes the result of a job that did not touch
+# the code. Move it deliberately: change the number here, run `make gate`, and rebuild the uploader
+# module (scripts/build-wasm.sh). The `toolchain-ceiling` workflow reports what the next release does.
+[toolchain]
+channel = "1.99.1"
+components = ["rustfmt", "clippy", "llvm-tools-preview"]

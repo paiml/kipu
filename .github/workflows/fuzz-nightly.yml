@@ -1,0 +1,38 @@
+# SPDX-License-Identifier: Apache-2.0
+# The long fuzz run: every target for one hour, every night.
+name: fuzz-nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: fuzz for one hour
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 90
+    env:
+      CARGO_HOME: ${{ github.workspace }}/../cargo-home-${{ github.job }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Runner has what the job needs
+        run: scripts/ci-tools.sh need cargo rustup
+      - name: Install pinned cargo-fuzz
+        run: scripts/ci-tools.sh ensure cargo-fuzz cargo-fuzz 0.13.2
+      - name: Fuzz every target for an hour
+        env:
+          FUZZ_SECONDS: "3600"
+        run: make fuzz
+      - name: Keep findings
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-findings
+          path: fuzz/artifacts
+          if-no-files-found: ignore

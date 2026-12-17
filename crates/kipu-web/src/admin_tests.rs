@@ -1,0 +1,213 @@
+// SPDX-License-Identifier: Apache-2.0
+use super::*;
+use crate::layout::assert_document_rules;
+
+const PAYLOAD: &str = "<script>alert(1)</script>";
+const ESCAPED: &str = "&lt;script&gt;alert(1)&lt;/script&gt;";
+
+fn admin() -> Viewer<'static> {
+    Viewer {
+        handle: "ada",
+        instance_admin: true,
+        csrf: "csrf-abc",
+    }
+}
+
+fn no_notice() -> FormNotice<'static> {
+    FormNotice {
+        success: None,
+        errors: &[],
+    }
+}
+
+fn stats() -> StatsView {
+    StatsView {
+        models: 12,
+        deleted_models: 2,
+        revisions: 40,
+        files: 100,
+        storage_bytes: 3 * 1024 * 1024,
+        users: 5,
+        admins: 2,
+    }
+}
+
+fn user(handle: &str, admin: bool, is_self: bool) -> UserRow<'_> {
+    UserRow {
+        handle,
+        display_name: "Grace Hopper",
+        email: "grace@example.org",
+        admin,
+        created: "2026-12-01",
+        is_self,
+    }
+}
+
+#[test]
+fn the_overview_shows_every_total() {
+    let out = overview_page(&admin(), &stats()).into_string();
+    assert_document_rules(&out);
+    assert!(out.contains("<title>Overview - Administration - Kipu</title>"));
+    for (label, value) in [
+        ("Models", ">12<"),
+        ("Storage used", ">3.0 MB<"),
+        ("Commits", ">40<"),
+        ("Users", ">5<"),
+        ("Deleted models", ">2<"),
+    ] {
+        assert!(out.contains(label), "{label}");
+        assert!(out.contains(value), "{value}");
+    }
+    assert!(out.contains("100 stored files"));
+    assert!(out.contains("2 administrators"));
+}
+
+#[test]
+fn every_page_has_the_three_tabs_with_the_current_one_marked() {
+    let pages = [
+        (overview_page(&admin(), &stats()), "/admin"),
+        (
+            users_page(&admin(), &[], &NewUserValues::default(), &no_notice()),
+            "/admin/users",
+        ),
+        (audit_page(&admin(), &[]), "/admin/audit"),
+    ];
+    for (page, current) in pages {
+        let out = page.into_string();
+        for href in ["/admin", "/admin/users", "/admin/audit"] {
+            assert!(out.contains(&format!("href=\"{href}\"")), "{href}");
+        }
+        assert_eq!(out.matches("aria-current=\"page\"").count(), 1);
+        assert!(out.contains(&format!("<a href=\"{current}\" aria-current=\"page\">")));
+    }
+}
+
+#[test]
+fn the_users_page_has_an_add_form_with_csrf_and_a_password_that_is_never_filled() {
+    let values = NewUserValues {
+        handle: "grace",
+        display_name: "Grace",
+        email: "g@example.org",
+        admin: true,
+    };
+    let out = users_page(&admin(), &[], &values, &no_notice()).into_string();
+    assert_document_rules(&out);
+    assert!(out.contains("<form method=\"post\" action=\"/admin/users\">"));
+    assert!(out.contains("name=\"csrf\" value=\"csrf-abc\""));
+    assert!(out.contains("value=\"grace\"") && out.contains("value=\"g@example.org\""));
+    assert!(out.contains("type=\"password\""));
+    assert!(!out.contains("name=\"password\" value"));
+    assert!(out.contains("name=\"admin\" type=\"checkbox\" value=\"on\" checked"));
+    assert!(out.contains("autocomplete=\"new-password\""));
+}
+
+#[test]
+fn field_errors_mark_the_inputs_and_other_errors_become_banners() {
+    let errors = [("handle", "Taken."), ("form", "Could not save.")];
+    let notice = FormNotice {
+        success: None,
+        errors: &errors,
+    };
+    let out = users_page(&admin(), &[], &NewUserValues::default(), &notice).into_string();
+    assert!(out.contains("Taken."));
+    assert!(out.contains("Could not save."));
+    assert!(out.contains("Correct the fields marked below."));
+    let success = FormNotice {
+        success: Some("User grace was added."),
+        errors: &[],
+    };
+    let out = users_page(&admin(), &[], &NewUserValues::default(), &success).into_string();
+    assert!(out.contains("User grace was added."));
+}
+
+#[test]
+fn a_member_can_be_promoted_and_an_administrator_demoted_but_not_oneself() {
+    let rows = [
+        user("grace", false, false),
+        user("linus", true, false),
+        user("ada", true, true),
+    ];
+    let out = users_page(&admin(), &rows, &NewUserValues::default(), &no_notice()).into_string();
+    assert!(out.contains("action=\"/admin/users/grace/admin\""));
+    assert!(out.contains("name=\"admin\" value=\"1\""));
+    assert!(out.contains("Make admin</button>"));
+    assert!(out.contains("action=\"/admin/users/linus/admin\""));
+    assert!(out.contains("name=\"admin\" value=\"0\""));
+    assert!(out.contains("Remove admin</button>"));
+    assert!(
+        !out.contains("/admin/users/ada/admin"),
+        "no button on your own row"
+    );
+    assert!(out.contains(">You<"));
+    assert_eq!(out.matches("badge-admin").count(), 2);
+    assert!(out.contains(">Member<"));
+    // The add form, the two role buttons, and the log out form of the account menu.
+    assert_eq!(out.matches("name=\"csrf\" value=\"csrf-abc\"").count(), 4);
+}
+
+#[test]
+fn the_audit_log_is_a_captioned_table_with_scoped_headers() {
+    let events = [AuditRow {
+        at: "2026-12-16 09:00",
+        actor: "ada",
+        action: "token.create",
+        target: "tok_1",
+        detail: "scopes=models:read",
+        ip: Some("10.0.0.5"),
+    }];
+    let out = audit_page(&admin(), &events).into_string();
+    assert!(out.contains("<title>Audit log - Administration - Kipu</title>"));
+    assert_document_rules(&out);
+    assert!(out.contains("<caption>Audit events</caption>"));
+    assert_eq!(out.matches("<th scope=\"col\">").count(), 6);
+    assert_eq!(out.matches("<th scope=\"row\">").count(), 1);
+    assert!(out.contains("10.0.0.5") && out.contains("token.create"));
+}
+
+#[test]
+fn an_audit_row_without_an_address_shows_a_dash_and_an_empty_log_a_blank_slate() {
+    let events = [AuditRow {
+        at: "t",
+        actor: "system",
+        action: "boot",
+        target: "-",
+        detail: "",
+        ip: None,
+    }];
+    assert!(audit_page(&admin(), &events)
+        .into_string()
+        .contains("<td class=\"mono\">-</td>"));
+    let empty = audit_page(&admin(), &[]).into_string();
+    assert!(empty.contains("No events yet") && !empty.contains("<table"));
+}
+
+#[test]
+fn everything_a_person_typed_is_escaped() {
+    let events = [AuditRow {
+        at: PAYLOAD,
+        actor: PAYLOAD,
+        action: PAYLOAD,
+        target: PAYLOAD,
+        detail: PAYLOAD,
+        ip: Some(PAYLOAD),
+    }];
+    let rows = [UserRow {
+        handle: PAYLOAD,
+        display_name: PAYLOAD,
+        email: PAYLOAD,
+        ..user("x", false, false)
+    }];
+    let values = NewUserValues {
+        handle: PAYLOAD,
+        display_name: PAYLOAD,
+        email: PAYLOAD,
+        admin: false,
+    };
+    for out in [
+        audit_page(&admin(), &events).into_string(),
+        users_page(&admin(), &rows, &values, &no_notice()).into_string(),
+    ] {
+        assert!(!out.contains("<script>alert(1)"), "raw payload");
+        assert!(out.contains(ESCAPED));
+    }
+}

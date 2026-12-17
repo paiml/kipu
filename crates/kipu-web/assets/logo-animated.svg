@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="t">
+<title id="t">Kipu mark</title>
+<style>@keyframes q-draw{from{stroke-dasharray:1;stroke-dashoffset:1}99%{stroke-dasharray:1;stroke-dashoffset:0}to{stroke-dasharray:none;stroke-dashoffset:0}}@keyframes q-drop{from{transform:scaleY(0)}to{transform:scaleY(1)}}@keyframes q-pop{0%{transform:scale(0)}70%{transform:scale(1.25)}100%{transform:scale(1)}}.q-ring{stroke-dasharray:1;animation:q-draw .9s ease-out both}.q-cord{animation:q-drop .5s ease-out both;animation-delay:calc(.55s + var(--i)*.12s)}.q-knot{transform-box:fill-box;transform-origin:center;animation:q-pop .45s cubic-bezier(.3,1.4,.5,1) both;animation-delay:calc(var(--d)*1s)}@media (prefers-reduced-motion:reduce){*{animation:none!important}}</style>
+<circle class="q-ring" cx="32" cy="32" r="26" fill="none" stroke="#15233B" stroke-width="8" pathLength="1" transform="rotate(-90 32 32)"/>
+<line class="q-cord" x1="24" y1="8" x2="24" y2="56" stroke="#15233B" stroke-width="6.5" stroke-linecap="round" style="transform-origin:24px 8px;--i:0"/>
+<line class="q-cord" x1="40" y1="8" x2="40" y2="56" stroke="#15233B" stroke-width="6.5" stroke-linecap="round" style="transform-origin:40px 8px;--i:1"/>
+<circle class="q-knot" cx="24" cy="32" r="7.4" fill="#15233B" style="--d:1.00"/>
+<circle class="q-knot" cx="40" cy="23" r="7.4" fill="#15233B" style="--d:1.12"/>
+<circle class="q-knot" cx="40" cy="41" r="7.4" fill="#15233B" style="--d:1.24"/>
+</svg>

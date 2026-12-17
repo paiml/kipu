@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: Apache-2.0
+# Example Kipu configuration.
+#
+# Install as /etc/kipu/kipu.toml. The systemd unit (deploy/kipu.service) reads it
+# from there; the container image expects it mounted at the same path (Dockerfile).
+#
+# Status: `kipu serve` reads data_dir, [server], [database] and [storage.<name>]
+# with kind = "local". The s3 and smb kinds are refused at startup. [bootstrap]
+# is read at startup and does what `kipu admin bootstrap` does.
+
+# Runtime state directory. The first-run unlock token is written to
+# {data_dir}/secrets/initial-admin-token. This top-level key must
+# stay above the first [table] header. The systemd unit makes only
+# /var/lib/kipu writable (StateDirectory=kipu), so keep the database and blobs
+# under it, or add ReadWritePaths= to the unit.
+data_dir = "/var/lib/kipu"
+
+[server]
+# Loopback by default: only this machine can connect. For a team
+# server, bind a LAN address and put a TLS terminator in front. Any
+# non-loopback listener needs TLS. A container needs 0.0.0.0:8080
+# so the published port reaches the process.
+listen = "127.0.0.1:8080"
+# Public address clients use. For a local-only instance, "http://127.0.0.1:8080".
+base_url = "https://kipu.example.internal"
+
+[database]
+# SQLite in WAL mode is the default for one node. The file must be writable by the service.
+url = "sqlite:///var/lib/kipu/kipu.db"
+
+[limits]
+# View-only repositories still serve text files up to this size, so a card renders. Default 256 KiB.
+view_only_text_bytes = 262144
+# Days a deleted repository can be restored before it may be removed for good.
+soft_delete_days = 30
+# Refuse to accept bytes again after an administrator purged them.
+refuse_purged_reupload = true
+
+# Blob backends. The default backend is used unless a repository names another.
+# Blobs are written beneath `root` as {root}/blobs/blake3/... with temporary files in
+# {root}/tmp. Setting root to data_dir avoids a doubled "blobs/blobs" path.
+[storage.default]
+kind = "local"
+root = "/var/lib/kipu"
+
+# planned: S3-compatible backend. Credentials come from an environment variable
+# or a file, never from the database.
+# [storage.archive]
+# kind = "s3"
+# endpoint = "https://s3.example.internal"
+# bucket = "models"
+# credentials = "env:KIPU_ARCHIVE_S3"
+
+# planned: SMB backend.
+# [storage.nas]
+# kind = "smb"
+# share = "//nas.example.internal/models"
+# credentials = "file:/run/secrets/kipu-nas"
+
+# Skips the first-run wizard for containers and CI. The keys mirror
+# the flags of `kipu admin bootstrap`. The password is read from a file and never
+# written inline. "admin" is a reserved namespace, so pick another handle.
+# [bootstrap]
+# handle = "founder"
+# password_file = "/run/secrets/kipu-admin-password"

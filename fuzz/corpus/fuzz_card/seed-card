@@ -1,0 +1,24 @@
+---
+license: mit
+tags: [a, b]
+model-index:
+- name: x
+  results:
+  - task: {type: t}
+    dataset: {name: d}
+    metrics: [{type: acc, value: 1}]
+---
+# Title
+
+| a | b |
+|---|---|
+| 1 | 2 |
+
+<script>alert(1)</script>
+[x](javascript:alert(1))
+![i](../../../../x.png)
+- [x] done
+
+```rust
+fn main() {}
+```

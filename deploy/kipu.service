@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: Apache-2.0
+# systemd unit for a Kipu server.
+#
+# Install:
+#   install -m 0755 kipu /usr/local/bin/kipu
+#   install -d -m 0755 /etc/kipu
+#   install -m 0644 kipu.example.toml /etc/kipu/kipu.toml
+#   install -m 0644 kipu.service /etc/systemd/system/kipu.service
+#   systemctl daemon-reload && systemctl enable --now kipu
+#
+# Status: `kipu serve` is not implemented yet, so this unit will not start a server.
+#
+# Environment-based storage credentials (for example credentials = "env:KIPU_ARCHIVE_S3")
+# go in /etc/kipu/env, mode 0600, owned by root. systemd reads that file before it drops
+# privileges, and the file is optional.
+
+[Unit]
+Description=Kipu model registry
+Documentation=https://github.com/paiml/kipu
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/kipu serve --config /etc/kipu/kipu.toml
+EnvironmentFile=-/etc/kipu/env
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+# Unprivileged, ephemeral service user. Runtime state lives in /var/lib/kipu, which
+# is the only writable path under ProtectSystem=strict.
+DynamicUser=yes
+StateDirectory=kipu
+StateDirectoryMode=0700
+ConfigurationDirectory=kipu
+UMask=0077
+WorkingDirectory=/var/lib/kipu
+
+# Privilege and filesystem confinement.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHostname=yes
+ProtectClock=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+ProcSubset=pid
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+# Sockets: IP for the listener and any S3 or SMB backend, unix for local tooling.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+# No Linux capabilities. Port 8080 needs none. A port below 1024 would need
+# AmbientCapabilities=CAP_NET_BIND_SERVICE here, or a reverse proxy in front.
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+[Install]
+WantedBy=multi-user.target

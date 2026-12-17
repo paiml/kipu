@@ -1,0 +1,22 @@
+[package]
+name = "kipu-web"
+description = "Server-rendered pages, stylesheet and assets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ammonia.workspace = true
+pulldown-cmark.workspace = true
+kipu-core.workspace = true
+maud.workspace = true
+
+[dev-dependencies]
+

@@ -1,0 +1,371 @@
+# SPDX-License-Identifier: Apache-2.0
+# Continuous integration on the organization's self-hosted runners. The required status check is
+# the job named `gate` at the bottom: it passes only when every job above it passed. The jobs
+# together are `make gate` (split so they run in parallel) plus the checks that need a container,
+# a browser or a long run. Run the same checks locally with `make gate`, `make cov` and `make deny`.
+#
+# Why it is built this way:
+#   - The shared lint, test and advisory workflow is pinned to a commit, so a change upstream
+#     reaches kipu when someone moves the pin, not on whichever run happens to come next.
+#   - The Rust toolchain is pinned in rust-toolchain.toml, and the tools below by version.
+#   - Every job selects a runner by label and checks for the commands it needs before it starts.
+#   - Nothing here runs on a pull request from a fork: the job would execute on the organization's
+#     machines. `gate` fails for a fork instead, and a maintainer pushes the branch.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+    # Coverage is measured on version tags and manual runs; a branch filter alone never fires for a tag.
+    tags: ['v*']
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  # A newer push replaces the run it supersedes; a push to main or a tag always runs to the end.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Lint, `cargo test --lib`, supply-chain advisories and build provenance, from the shared
+  # workflow. It tests library targets only (929 of the 1025 tests); `checks` below runs them all.
+  # Provenance needs the two write permissions, which a called workflow cannot be given by
+  # the workflow-level `contents: read` above.
+  ci:
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    # paiml/.github main on 2026-12-17.
+    uses: paiml/.github/.github/workflows/sovereign-ci.yml@7e1eda63be082124a046fa06a2f38a5a01042f53
+    with:
+      repo: kipu
+      test_workspace: true
+      coverage_on: tag
+    secrets: inherit
+
+  # fmt, clippy -D warnings, the SATD scan, the cyclomatic and cognitive limits, and every test
+  # of every target and doctest.
+  checks:
+    name: checks
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 60
+    env:
+      # The runners share one cargo directory whose registry can be cleaned during a build, so
+      # each job gets its own.
+      CARGO_HOME: ${{ github.workspace }}/../cargo-home-${{ github.job }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Runner has what the job needs
+        run: scripts/ci-tools.sh need cargo rustup git grep
+      - name: Install pinned pmat
+        run: scripts/ci-tools.sh ensure pmat pmat 3.35.0
+      - name: make fmt-check lint satd complexity test
+        run: make fmt-check lint satd complexity test
+
+  # pmat enforce extreme on every crate: per-file grade, duplication, coverage and dead code.
+  enforce:
+    name: enforce
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 60
+    env:
+      CARGO_HOME: ${{ github.workspace }}/../cargo-home-${{ github.job }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Runner has what the job needs
+        run: scripts/ci-tools.sh need cargo rustup git
+      - name: Install pinned pmat and cargo-llvm-cov
+        run: |
+          scripts/ci-tools.sh ensure pmat pmat 3.35.0
+          scripts/ci-tools.sh ensure cargo-llvm-cov cargo-llvm-cov 0.6.23
+      - name: make enforce
+        run: make enforce
+
+  # Licenses, banned crates and sources. Advisories are checked by `ci` against a pinned
+  # advisory database, so a new advisory cannot fail a pull request that did not touch dependencies.
+  deny:
+    name: deny
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 30
+    env:
+      CARGO_HOME: ${{ github.workspace }}/../cargo-home-${{ github.job }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Runner has what the job needs
+        run: scripts/ci-tools.sh need cargo
+      - name: Install pinned cargo-deny
+        run: scripts/ci-tools.sh ensure cargo-deny cargo-deny 0.20.2
+      - name: cargo deny check bans licenses sources
+        run: cargo deny check bans licenses sources
+
+  # The workspace compiles on the oldest Rust it declares (the highest rust-version in the
+  # dependency graph). RUSTUP_TOOLCHAIN selects it for this job only and never writes an override
+  # into the runner's workspace.
+  msrv:
+    name: msrv
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 30
+    env:
+      CARGO_HOME: ${{ github.workspace }}/../cargo-home-${{ github.job }}
+      RUSTUP_TOOLCHAIN: "1.94.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Runner has what the job needs
+        run: scripts/ci-tools.sh need cargo rustup
+      - name: Install the oldest supported toolchain
+        run: rustup toolchain install 1.94.0 --profile minimal
+      - name: cargo check on 1.94
+        run: cargo check --workspace --all-targets --locked
+
+  # The committed uploader.wasm is exactly what scripts/build-wasm.sh produces.
+  wasm:
+    name: wasm
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 30
+    env:
+      CARGO_HOME: ${{ github.workspace }}/../cargo-home-${{ github.job }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Runner has what the job needs
+        run: scripts/ci-tools.sh need cargo rustup sha256sum
+      - name: Add the wasm32 target to the pinned toolchain
+        run: rustup target add wasm32-unknown-unknown
+      - name: Rebuild the module and compare it with the committed one
+        run: |
+          scripts/build-wasm.sh
+          cd crates/kipu-web/assets
+          if ! sha256sum -c ../../kipu-wasm/uploader.wasm.sha256 --ignore-missing; then
+            echo "::error::uploader.wasm differs from the committed build; run scripts/build-wasm.sh and commit"
+            exit 1
+          fi
+
+  # The container image builds, starts and answers /healthz. Names carry the run id and the host
+  # port is chosen by Docker, so concurrent runs on one runner cannot collide, and the last step
+  # removes everything the job created.
+  image:
+    name: image
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, ephemeral, docker]
+    timeout-minutes: 30
+    env:
+      IMAGE: kipu:ci-${{ github.run_id }}-${{ github.run_attempt }}
+      CONTAINER: kipu-ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Runner has what the job needs
+        run: |
+          scripts/ci-tools.sh need curl sed
+          if docker ps >/dev/null 2>&1; then
+            echo "DOCKER=docker" >> "$GITHUB_ENV"
+          elif sudo -n docker ps >/dev/null 2>&1; then
+            echo "DOCKER=sudo -n docker" >> "$GITHUB_ENV"
+          else
+            echo "::error::this runner cannot reach the Docker daemon"
+            exit 1
+          fi
+      - name: Build image
+        run: $DOCKER build --tag "$IMAGE" .
+      - name: Start the image and check /healthz
+        run: |
+          dir="$RUNNER_TEMP/kipu-image"
+          mkdir -p "$dir"
+          printf 'data_dir = "/data"\n[server]\nlisten = "0.0.0.0:8080"\nbase_url = "http://127.0.0.1:8080"\n' > "$dir/kipu.toml"
+          $DOCKER run -d --name "$CONTAINER" -p 127.0.0.1::8080 \
+            -v "$dir/kipu.toml:/etc/kipu/kipu.toml:ro" -v "$CONTAINER-data:/data" "$IMAGE"
+          port="$($DOCKER port "$CONTAINER" 8080/tcp | head -n1 | sed 's/.*://')"
+          for _ in $(seq 1 30); do
+            curl -fsS "http://127.0.0.1:$port/healthz" && exit 0
+            sleep 1
+          done
+          exit 1
+      - name: Container log on failure
+        if: failure()
+        run: $DOCKER logs "$CONTAINER" || true
+      - name: Remove the container, volume and image
+        if: always()
+        run: |
+          $DOCKER rm -f "$CONTAINER" || true
+          $DOCKER volume rm -f "$CONTAINER-data" || true
+          $DOCKER rmi -f "$IMAGE" || true
+
+  # A real instance, the command-line smoke test, and the uploader driven in Chromium. The port is
+  # a free one, and the server is stopped by its process id even when a step fails.
+  browser:
+    name: browser
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 45
+    env:
+      CARGO_HOME: ${{ github.workspace }}/../cargo-home-${{ github.job }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Runner has what the job needs
+        run: |
+          scripts/ci-tools.sh need cargo rustup python3 curl
+          echo "KIPU_BROWSER=$(scripts/ci-tools.sh any chromium chromium-browser google-chrome google-chrome-stable)" >> "$GITHUB_ENV"
+      - name: Build kipu
+        run: cargo build --locked -p kipu
+      - name: Start an instance
+        run: |
+          dir="$RUNNER_TEMP/kipu-e2e"
+          rm -rf "$dir"
+          mkdir -p "$dir"
+          port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
+          endpoint="http://127.0.0.1:$port"
+          printf 'data_dir = "%s"\n[server]\nlisten = "127.0.0.1:%s"\nbase_url = "%s"\n[database]\nurl = "sqlite://%s/kipu.db"\n[storage.default]\nkind = "local"\nroot = "%s"\n' "$dir" "$port" "$endpoint" "$dir" "$dir" > "$dir/kipu.toml"
+          printf 'ci passphrase 123\n' > "$dir/password"
+          target/debug/kipu admin bootstrap --config "$dir/kipu.toml" --handle ada --password-file "$dir/password"
+          nohup target/debug/kipu serve --config "$dir/kipu.toml" > "$dir/server.log" 2>&1 &
+          echo "$!" > "$dir/pid"
+          echo "KIPU_E2E_DIR=$dir" >> "$GITHUB_ENV"
+          echo "KIPU_E2E_ENDPOINT=$endpoint" >> "$GITHUB_ENV"
+          for _ in $(seq 1 30); do
+            curl -fsS "$endpoint/healthz" && exit 0
+            sleep 1
+          done
+          exit 1
+      - name: Smoke test with the command-line client
+        run: |
+          token="$(target/debug/kipu admin token --config "$KIPU_E2E_DIR/kipu.toml" --handle ada --name ci-smoke --scope models:admin --days 1)"
+          KIPU_ENDPOINT="$KIPU_E2E_ENDPOINT" KIPU_TOKEN="$token" target/debug/kipu smoke
+      - name: Drive the uploader in Chromium
+        run: scripts/browser_upload_test.py --endpoint "$KIPU_E2E_ENDPOINT" --handle ada --password 'ci passphrase 123' --browser "$KIPU_BROWSER"
+      - name: Server log on failure
+        if: failure()
+        run: cat "$KIPU_E2E_DIR/server.log" || true
+      - name: Stop the server and remove its data
+        if: always()
+        run: |
+          if [ -n "${KIPU_E2E_DIR:-}" ]; then
+            kill "$(cat "$KIPU_E2E_DIR/pid" 2>/dev/null)" 2>/dev/null || true
+            rm -rf "$KIPU_E2E_DIR"
+          fi
+
+  # Every fuzz target for 30 seconds. The hour-long run is fuzz-nightly.
+  fuzz:
+    name: fuzz
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 30
+    env:
+      CARGO_HOME: ${{ github.workspace }}/../cargo-home-${{ github.job }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Runner has what the job needs
+        run: scripts/ci-tools.sh need cargo rustup
+      - name: Install pinned cargo-fuzz
+        run: scripts/ci-tools.sh ensure cargo-fuzz cargo-fuzz 0.13.2
+      - name: Fuzz every target
+        run: make fuzz
+      - name: Keep findings
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-findings
+          path: fuzz/artifacts
+          if-no-files-found: ignore
+
+  # Line coverage floor (make cov). Measured on version tags and manual runs, not on every pull
+  # request, and skipped (never reported as passed) otherwise.
+  coverage:
+    name: coverage
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 60
+    env:
+      CARGO_HOME: ${{ github.workspace }}/../cargo-home-${{ github.job }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Runner has what the job needs
+        run: scripts/ci-tools.sh need cargo rustup
+      - name: Install pinned cargo-llvm-cov
+        run: scripts/ci-tools.sh ensure cargo-llvm-cov cargo-llvm-cov 0.6.23
+      - name: make cov
+        run: make cov
+
+  # The one required status check. It only adds up the results of the jobs above, so it needs no
+  # checkout and runs on the light pool: it never waits for a build runner while everything it
+  # reads is already green.
+  gate:
+    name: gate
+    needs: [ci, checks, enforce, deny, msrv, wasm, image, browser, fuzz, coverage]
+    if: always()
+    runs-on: [self-hosted, gate-light]
+    timeout-minutes: 5
+    steps:
+      - name: Every required job passed
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$FORK" = "true" ]; then
+            echo "::error::pull requests from forks do not run on the organization's runners; a maintainer pushes the branch to this repository"
+            exit 1
+          fi
+          coverage_owed=false
+          if [ "$EVENT" = "workflow_dispatch" ] || { [ "$EVENT" = "push" ] && [[ "$REF" == refs/tags/v* ]]; }; then
+            coverage_owed=true
+          fi
+          checked=0
+          failed=0
+          while IFS='=' read -r job result; do
+            [ -n "$job" ] || continue
+            checked=$((checked + 1))
+            if [ "$result" = "success" ]; then
+              echo "PASS  $job"
+            elif [ "$result" = "skipped" ] && [ "$job" = "coverage" ] && [ "$coverage_owed" = "false" ]; then
+              echo "SKIP  coverage: measured on version tags and manual runs only"
+            else
+              echo "FAIL  $job: ${result:-<no result reported>}"
+              failed=$((failed + 1))
+            fi
+          done <<RESULTS
+          ci=${{ needs.ci.result }}
+          checks=${{ needs.checks.result }}
+          enforce=${{ needs.enforce.result }}
+          deny=${{ needs.deny.result }}
+          msrv=${{ needs.msrv.result }}
+          wasm=${{ needs.wasm.result }}
+          image=${{ needs.image.result }}
+          browser=${{ needs.browser.result }}
+          fuzz=${{ needs.fuzz.result }}
+          coverage=${{ needs.coverage.result }}
+          RESULTS
+          echo "checked $checked job(s), $failed failing"
+          if [ "$checked" -ne 10 ]; then
+            echo "::error::gate read $checked of the 10 jobs it declares; refusing to report green"
+            exit 1
+          fi
+          [ "$failed" -eq 0 ]

@@ -1,0 +1,82 @@
+# Architecture
+
+Kipu is one Rust binary that serves a web interface, a versioned JSON API and a command-line client's counterpart. This page describes how it is put together and why it behaves the way it does. Operators should read the [operator guide](operator-guide.md) first.
+
+## Principles
+
+- **Sovereign by default.** The server makes no outbound request and sends no telemetry unless the operator configures one. Every feature works on an isolated network.
+- **One API.** The web interface, the command-line client and third-party tools use the same `/api/v1` endpoints.
+- **Immutable, content-addressed data.** A file is a blob named by its BLAKE3 digest. A revision is an immutable manifest of digests. Only named references (branches and tags) move.
+- **Metadata and bytes are separate.** Accounts, permissions, manifests and references never depend on where blobs are stored.
+- **Boring operations.** A single binary, SQLite by default, a plain TOML configuration file and ordinary backups.
+
+## Crates
+
+| Crate | Responsibility |
+| --- | --- |
+| `kipu-core` | Digests, ids, roles, visibility, the manifest format, name and path rules, URL helpers and wire types. No I/O. |
+| `kipu-meta` | The `MetadataStore` trait, its SQLite implementation, migrations and a conformance suite any implementation must pass. |
+| `kipu-storage` | The `BlobStore` trait, the local backend and its conformance suite. |
+| `kipu-api` | The HTTP service (axum): authentication, the JSON API, the upload and download paths, and the page handlers. |
+| `kipu-web` | Server-rendered HTML (maud), the stylesheet and the small scripts the pages load. |
+| `kipu-wasm` | The hashing code the browser uploader runs, compiled to WebAssembly. |
+| `kipu-client` | The client library behind `kipu push` and `kipu pull`: resumable multi-part upload and a digest-verified local cache. |
+| `kipu` | The binary: `kipu serve` and the command-line client. |
+
+## Data model
+
+A model lives at `{namespace}/{name}`. Its pages are under `/models/{namespace}/{name}`; the JSON API is under `/api/v1/models/{namespace}/{name}`.
+
+- A **revision** is an immutable manifest: a list of paths with their digests and sizes, a parent, an author and a message. Its id is the digest of the canonical manifest bytes.
+- A **reference** is a branch or tag pointing at a revision. Branches move only by an authorized push; a tag never moves.
+- A **blob** is file bytes identified by its BLAKE3 digest (a SHA-256 is stored alongside). Identical files across repositories on one backend are stored once.
+
+## Storage
+
+Metadata lives in a database behind `MetadataStore`; blobs live in a named backend behind `BlobStore`. The local backend writes `{root}/blobs/blake3/{aa}/{bb}/{digest}`, through a temporary file that is hashed, synced and renamed into place, so a blob is never visible half written.
+
+The traits are the contract for further backends. Each backend must pass the shared conformance suite, and the same suite runs against the in-memory and file-based SQLite stores.
+
+## Push and pull
+
+A push uploads missing blobs first and commits the revision afterward.
+
+1. The client hashes each changed file (BLAKE3 and SHA-256) and calls `preupload` with the digests. The server answers with the digests it lacks.
+2. The client uploads those files in parts. Parts are idempotent and an upload session can be resumed.
+3. The client calls `commit` with the new manifest, the target branch and the head it expects. The server checks every digest exists with the declared size, then writes the revision and moves the branch in one transaction. If the branch moved meanwhile it answers `409`. An `Idempotency-Key` makes a retry safe.
+
+A pull reads the manifest at a revision, skips every digest already in the local cache and downloads the rest from `/models/{ns}/{name}/resolve/{revision}/{path}`, which supports `Range` and uses the blob digest as its `ETag`. The client verifies each digest.
+
+A client names the protocol major version it speaks in the `Kipu-Protocol` header; a server refuses a version it does not speak instead of misbehaving.
+
+## Identity and access
+
+Access is decided by three inputs: who the caller is, the role they hold on the repository, and the repository's visibility. The API enforces all three; the pages only reflect the result.
+
+- **Accounts** sign in with a password (Argon2id). A browser session is an `HttpOnly` cookie whose stored form is a hash, and every state-changing form carries a CSRF value. Repeated failures throttle a handle.
+- **API tokens** are `kipu_` plus random bytes, shown once and stored only as a SHA-256. Each has scopes (`models:read`, `models:write`, `models:admin`, `tokens:manage`), an expiry and instant revocation.
+- **Visibility** is one of Public, View-only, Internal and Private. A repository is Private by default, and a caller without access gets `404`, not `403`, so its existence is not revealed. View-only lets anyone read the card, tree and history, but serves no file bytes except small text files and the images the card shows.
+- **Instance administrators** use `/admin`: totals, user management (add a user, grant or remove the administrator role) and the audit log. Nobody can change their own role, and the last administrator cannot be demoted. These pages accept a browser session only, never a token.
+
+Sign-ins, token and profile changes, visibility changes, deletions, purges and user-management actions are written to an audit log.
+
+## Lifecycle
+
+- **Soft delete** hides a repository and keeps its name and data for a restore window.
+- **Purge** removes the bytes of one file from the blob store for good, records a tombstone, and refuses the same bytes on a later push by default.
+
+## Web interface
+
+Pages are rendered on the server and work without JavaScript. Small scripts add the theme toggle, copy buttons, the browser uploader, the landing-page particles and live search. All assets are served from the same origin under a strict Content Security Policy: no inline script or style, no remote fonts or images. Light and dark themes follow the system setting and can be switched by hand. The `/models` page lists the models the caller may see, newest first, with a sidebar of categories, libraries, licenses and owners.
+
+## Security notes
+
+- Files are served with `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`; model-card HTML is sanitized.
+- Files that can run code when loaded (for example pickles) are flagged on the model page.
+- Names, revisions and paths are validated and normalized against traversal.
+- A listener on a non-loopback address needs TLS in front of it.
+- Passwords and tokens are never stored in a recoverable form, and storage credentials come from environment variables or files, never from the database.
+
+## Quality
+
+`make gate` is the contract for a change: formatting, clippy with warnings denied, no self-admitted debt markers, cyclomatic complexity of at most 10 per function (pmat), the tests, and `pmat enforce` on every crate. Parsers of untrusted input have coverage-guided fuzz targets in `fuzz/`. See [CONTRIBUTING.md](../CONTRIBUTING.md).

@@ -1,0 +1,19 @@
+/target
+/data
+*.db
+*.db-shm
+*.db-wal
+.pmat/
+lcov.info
+# Private development material: planning, specs, decision records, agent notes, scratch.
+/.dev/
+/tmp/
+/.claude/
+/CLAUDE.md
+
+# Fuzzing: keep the hand-written seeds, drop everything the fuzzer generates.
+/fuzz/target
+/fuzz/artifacts
+/fuzz/corpus/*/*
+!/fuzz/corpus/*/seed-*
+/.demo

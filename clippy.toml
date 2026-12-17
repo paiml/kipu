@@ -1,0 +1,8 @@
+# Thresholds mirror pmat.toml so clippy and pmat agree on what "too complex" means.
+cognitive-complexity-threshold = 15
+too-many-lines-threshold = 60
+too-many-arguments-threshold = 6
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true

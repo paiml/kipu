@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: Apache-2.0
+# What the next Rust release would do. rust-toolchain.toml pins one release, so a new compiler or
+# a new clippy lint can never fail a pull request that did not ask for it. This job lints the tree
+# on the current stable every night and goes red when it would fail, so the pin is moved on a
+# calm day instead of being discovered on an unrelated one. Nothing is blocked by it.
+name: toolchain-ceiling
+
+on:
+  schedule:
+    - cron: "43 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: toolchain-ceiling
+  cancel-in-progress: true
+
+jobs:
+  clippy-current-stable:
+    name: clippy on the current stable
+    runs-on: [self-hosted, Linux, X64, clean-room]
+    timeout-minutes: 60
+    env:
+      CARGO_HOME: ${{ github.workspace }}/../cargo-home-${{ github.job }}
+      # Selected for this job only; an environment variable outranks rust-toolchain.toml.
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Runner has what the job needs
+        run: scripts/ci-tools.sh need cargo rustup
+      - name: Update stable and add clippy
+        run: rustup toolchain install stable --profile minimal --component clippy
+      - name: Which compiler
+        run: rustc --version
+      - name: clippy -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings

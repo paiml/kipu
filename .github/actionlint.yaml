@@ -1,0 +1,8 @@
+# Runner labels this organization's self-hosted pools carry, so actionlint does not report them
+# as unknown. `self-hosted`, `Linux` and `X64` are built in.
+self-hosted-runner:
+  labels:
+    - clean-room
+    - gate-light
+    - ephemeral
+    - docker
