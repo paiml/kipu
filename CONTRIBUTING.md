@@ -39,7 +39,7 @@ The quality bar:
 
 ## Continuous integration
 
-CI runs on the organization's self-hosted runners. A pull request is mergeable when the status check named `gate` passes; it passes only when every job in `.github/workflows/ci.yml` passed. The jobs are `make gate` split in parallel, plus the container image, the uploader module, a real browser, a short fuzz run and the minimum supported Rust version. Line coverage is measured on version tags and manual runs.
+CI runs on the organization's self-hosted runners. A pull request is mergeable when the status check named `gate` passes; it passes only when every job in `.github/workflows/ci.yml` passed. The jobs are `make gate` split in parallel, plus the container image, the uploader module, a short fuzz run and the minimum supported Rust version. An end-to-end browser job runs alongside them but does not gate merges until the runners carry a browser. Line coverage is measured on version tags and manual runs.
 
 CI is built so that a change somewhere else does not fail your pull request:
 

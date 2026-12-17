@@ -23,6 +23,12 @@ elif [ -d "$HOME/.local/share/kipu-rust/bin" ] && ! rustup target list --install
 fi
 
 out=crates/kipu-web/assets/uploader.wasm
+
+# Panic messages in the dependencies embed the path of their source files. Rewrite the cargo
+# directory and the checkout to fixed names so the module is the same on every machine, whatever
+# its home directory or CARGO_HOME. Without this the recorded hash only matches a build made with
+# the cargo directory at the same path.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=/src"
 CARGO_PROFILE_RELEASE_OPT_LEVEL=3 CARGO_PROFILE_RELEASE_LTO=true \
 CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_PANIC=abort \
 CARGO_PROFILE_RELEASE_STRIP=true \
