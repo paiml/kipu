@@ -36,17 +36,18 @@ for dir in "${crates[@]}"; do
     name="$(basename "$dir")"
     cp lcov.info "${dir}lcov.info"
     out="$(pmat enforce extreme --dry-run -p "$dir" 2>&1 || true)"
-    rm -f "${dir}lcov.info"
     state="$(printf '%s\n' "$out" | grep -E '^State:' | tail -1 | sed 's/^State: *//')"
     violations="$(printf '%s\n' "$out" | grep -E '^Violations:' | tail -1 | sed 's/^Violations: *//')"
     if [ "$state" = "Complete" ] && ! printf '%s\n' "$out" | grep -q "not measured"; then
         echo "ok    ${name}"
     else
         echo "FAIL  ${name}: state=${state:-unknown} violations=${violations:-?}"
-        # pmat does not name the failing check in its summary, so show everything it printed.
-        printf '%s\n' "$out" | sed 's/\x1b\[[0-9;]*m//g' | tail -n 80 | sed 's/^/        /' || true
+        # pmat's summary does not name the failing check, so run it again with debug output.
+        pmat enforce extreme --dry-run --debug -p "$dir" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -viE 'duplicate|dead code|>> ' | tail -n 60 | sed 's/^/        /' || true
+        echo "        lcov.info: $(wc -c < "${dir}lcov.info") bytes, $(grep -c '^SF:' "${dir}lcov.info") files; first source: $(grep -m1 '^SF:' "${dir}lcov.info")"
         status=1
     fi
+    rm -f "${dir}lcov.info"
 done
 
 if [ "$status" -ne 0 ]; then
