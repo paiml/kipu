@@ -29,6 +29,8 @@ concurrency:
 
 permissions:
   contents: read
+  # Lets a failing job cancel the rest of the run (see `cancel-run` in scripts/ci-tools.sh).
+  actions: write
 
 env:
   CARGO_TERM_COLOR: always
@@ -75,6 +77,11 @@ jobs:
         run: scripts/ci-tools.sh pinned pmat
       - name: make fmt-check lint satd complexity test
         run: make fmt-check lint satd complexity test
+      - name: Stop the rest of the run
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/ci-tools.sh cancel-run
 
   # pmat enforce extreme on every crate: per-file grade, duplication, coverage and dead code.
   enforce:
@@ -98,6 +105,11 @@ jobs:
           scripts/ci-tools.sh pinned pmat cargo-llvm-cov
       - name: make enforce
         run: make enforce
+      - name: Stop the rest of the run
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/ci-tools.sh cancel-run
 
   # Licenses, banned crates and sources. Advisories are checked by `ci` against a pinned
   # advisory database, so a new advisory cannot fail a pull request that did not touch dependencies.
@@ -118,6 +130,11 @@ jobs:
         run: scripts/ci-tools.sh ensure cargo-deny cargo-deny 0.20.2
       - name: cargo deny check bans licenses sources
         run: cargo deny check bans licenses sources
+      - name: Stop the rest of the run
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/ci-tools.sh cancel-run
 
   # The workspace compiles on the oldest Rust it declares (the highest rust-version in the
   # dependency graph). RUSTUP_TOOLCHAIN selects it for this job only and never writes an override
@@ -140,6 +157,11 @@ jobs:
         run: rustup toolchain install 1.94.0 --profile minimal
       - name: cargo check on 1.94
         run: cargo check --workspace --all-targets --locked
+      - name: Stop the rest of the run
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/ci-tools.sh cancel-run
 
   # The committed uploader.wasm is exactly what scripts/build-wasm.sh produces.
   wasm:
@@ -166,6 +188,11 @@ jobs:
             echo "::error::uploader.wasm differs from the committed build; run scripts/build-wasm.sh and commit"
             exit 1
           fi
+      - name: Stop the rest of the run
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/ci-tools.sh cancel-run
 
   # The container image builds, starts and answers /healthz. Names carry the run id and the host
   # port is chosen by Docker, so concurrent runs on one runner cannot collide, and the last step
@@ -178,6 +205,8 @@ jobs:
     env:
       IMAGE: kipu:ci-${{ github.run_id }}-${{ github.run_attempt }}
       CONTAINER: kipu-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      # Node and Debian's Chromium for the browser test; the digest keeps the base from moving.
+      BROWSER_IMAGE: node@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -200,6 +229,10 @@ jobs:
           dir="$RUNNER_TEMP/kipu-image"
           mkdir -p "$dir"
           printf 'data_dir = "/data"\n[server]\nlisten = "0.0.0.0:8080"\nbase_url = "http://127.0.0.1:8080"\n' > "$dir/kipu.toml"
+          # The administrator has to exist before the server starts: it reads that once at start-up.
+          printf 'ci passphrase 123\n' | $DOCKER run --rm -i --entrypoint kipu \
+            -v "$dir/kipu.toml:/etc/kipu/kipu.toml:ro" -v "$CONTAINER-data:/data" "$IMAGE" \
+            admin bootstrap --config /etc/kipu/kipu.toml --handle ada --password-file /dev/stdin
           $DOCKER run -d --name "$CONTAINER" -p 127.0.0.1::8080 \
             -v "$dir/kipu.toml:/etc/kipu/kipu.toml:ro" -v "$CONTAINER-data:/data" "$IMAGE"
           port="$($DOCKER port "$CONTAINER" 8080/tcp | head -n1 | sed 's/.*://')"
@@ -214,6 +247,20 @@ jobs:
           done
           echo "::error::no answer from 127.0.0.1:$port or $ip:8080"
           exit 1
+      - name: Smoke test with the command-line client
+        run: |
+          token="$($DOCKER exec "$CONTAINER" kipu admin token --config /etc/kipu/kipu.toml --handle ada --name ci-smoke --scope models:admin --days 1)"
+          $DOCKER exec -e KIPU_ENDPOINT=http://127.0.0.1:8080 -e KIPU_TOKEN="$token" "$CONTAINER" kipu smoke
+      # The browser shares the server container's network, so the server is 127.0.0.1:8080 to it:
+      # sign-in cookies and the Web Crypto API both need that address, and no port is published.
+      - name: Drive the uploader in Chromium
+        run: |
+          $DOCKER run --rm --shm-size=1g --network "container:$CONTAINER" \
+            -v "$PWD:/work:ro" -w /work "$BROWSER_IMAGE" bash -c '
+              apt-get update -qq >/dev/null
+              apt-get install -y -qq --no-install-recommends chromium python3 >/dev/null
+              python3 scripts/browser_upload_test.py --endpoint http://127.0.0.1:8080 \
+                --handle ada --password "ci passphrase 123" --browser chromium'
       - name: Container state on failure
         if: failure()
         run: |
@@ -226,65 +273,11 @@ jobs:
           $DOCKER rm -f "$CONTAINER" || true
           $DOCKER volume rm -f "$CONTAINER-data" || true
           $DOCKER rmi -f "$IMAGE" || true
-
-  # A real instance, the command-line smoke test, and the uploader driven in Chromium. The port is
-  # a free one, and the server is stopped by its process id even when a step fails.
-  #
-  # Not part of `gate` yet: no runner pool carries a browser, so this job reports red until one
-  # does. Add it to `gate`'s needs, its results list and its count once it passes.
-  browser:
-    name: browser
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-    runs-on: [self-hosted, Linux, X64, clean-room]
-    timeout-minutes: 45
-    env:
-      CARGO_HOME: ${{ github.workspace }}/../cargo-home-${{ github.job }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Runner has what the job needs
-        run: |
-          scripts/ci-tools.sh need cargo rustup python3 curl
-          browser="$(scripts/ci-tools.sh any chromium chromium-browser google-chrome google-chrome-stable)"
-          echo "KIPU_BROWSER=$browser" >> "$GITHUB_ENV"
-      - name: Build kipu
-        run: cargo build --locked -p kipu
-      - name: Start an instance
-        run: |
-          dir="$RUNNER_TEMP/kipu-e2e"
-          rm -rf "$dir"
-          mkdir -p "$dir"
-          port="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])')"
-          endpoint="http://127.0.0.1:$port"
-          printf 'data_dir = "%s"\n[server]\nlisten = "127.0.0.1:%s"\nbase_url = "%s"\n[database]\nurl = "sqlite://%s/kipu.db"\n[storage.default]\nkind = "local"\nroot = "%s"\n' "$dir" "$port" "$endpoint" "$dir" "$dir" > "$dir/kipu.toml"
-          printf 'ci passphrase 123\n' > "$dir/password"
-          target/debug/kipu admin bootstrap --config "$dir/kipu.toml" --handle ada --password-file "$dir/password"
-          nohup target/debug/kipu serve --config "$dir/kipu.toml" > "$dir/server.log" 2>&1 &
-          echo "$!" > "$dir/pid"
-          echo "KIPU_E2E_DIR=$dir" >> "$GITHUB_ENV"
-          echo "KIPU_E2E_ENDPOINT=$endpoint" >> "$GITHUB_ENV"
-          for _ in $(seq 1 30); do
-            curl -fsS "$endpoint/healthz" && exit 0
-            sleep 1
-          done
-          exit 1
-      - name: Smoke test with the command-line client
-        run: |
-          token="$(target/debug/kipu admin token --config "$KIPU_E2E_DIR/kipu.toml" --handle ada --name ci-smoke --scope models:admin --days 1)"
-          KIPU_ENDPOINT="$KIPU_E2E_ENDPOINT" KIPU_TOKEN="$token" target/debug/kipu smoke
-      - name: Drive the uploader in Chromium
-        run: scripts/browser_upload_test.py --endpoint "$KIPU_E2E_ENDPOINT" --handle ada --password 'ci passphrase 123' --browser "$KIPU_BROWSER"
-      - name: Server log on failure
+      - name: Stop the rest of the run
         if: failure()
-        run: cat "$KIPU_E2E_DIR/server.log" || true
-      - name: Stop the server and remove its data
-        if: always()
-        run: |
-          if [ -n "${KIPU_E2E_DIR:-}" ]; then
-            kill "$(cat "$KIPU_E2E_DIR/pid" 2>/dev/null)" 2>/dev/null || true
-            rm -rf "$KIPU_E2E_DIR"
-          fi
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/ci-tools.sh cancel-run
 
   # Every fuzz target for 30 seconds. The hour-long run is fuzz-nightly.
   fuzz:
@@ -311,6 +304,11 @@ jobs:
           name: fuzz-findings
           path: fuzz/artifacts
           if-no-files-found: ignore
+      - name: Stop the rest of the run
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/ci-tools.sh cancel-run
 
   # Line coverage floor (make cov). Measured on version tags and manual runs, not on every pull
   # request, and skipped (never reported as passed) otherwise.
@@ -331,6 +329,11 @@ jobs:
         run: scripts/ci-tools.sh pinned cargo-llvm-cov
       - name: make cov
         run: make cov
+      - name: Stop the rest of the run
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: scripts/ci-tools.sh cancel-run
 
   # The one required status check. It only adds up the results of the jobs above, so it needs no
   # checkout and runs on the light pool: it never waits for a build runner while everything it

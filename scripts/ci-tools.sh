@@ -11,6 +11,7 @@
 #                                                make one pinned prebuilt tool available
 #   scripts/ci-tools.sh pinned TOOL...           fetch the prebuilt release this repository pins
 #                                                (pmat, cargo-llvm-cov)
+#   scripts/ci-tools.sh cancel-run               cancel this workflow run (fail fast)
 #
 # `ensure` installs into a per-version directory under $KIPU_CI_TOOLS (default
 # ~/.cache/kipu-ci/tools) and adds its bin directory to $GITHUB_PATH, so a later step sees it. A
@@ -25,7 +26,7 @@
 set -euo pipefail
 
 usage() {
-    sed -n '4,15p' "$0" >&2
+    sed -n '4,16p' "$0" >&2
     exit 2
 }
 
@@ -100,6 +101,17 @@ fetch() {
     echo "$cmd $version: $root/bin/$cmd"
 }
 
+# One failed job is enough to know the run cannot pass, so the others are stopped instead of
+# keeping runners busy for an hour. Needs the `actions: write` permission.
+cancel_run() {
+    need curl
+    curl --fail --silent --show-error --max-time 20 --request POST \
+        --header "Authorization: Bearer ${GITHUB_TOKEN:?GITHUB_TOKEN is not set}" \
+        --header "Accept: application/vnd.github+json" \
+        "${GITHUB_API_URL:-https://api.github.com}/repos/${GITHUB_REPOSITORY:?}/actions/runs/${GITHUB_RUN_ID:?}/cancel"
+    echo "cancelled run $GITHUB_RUN_ID"
+}
+
 pinned() {
     local tool
     for tool in "$@"; do
@@ -125,6 +137,7 @@ case "$action" in
     any) [ $# -ge 1 ] || usage; any "$@" ;;
     ensure) [ $# -eq 3 ] || usage; ensure "$@" ;;
     fetch) [ $# -eq 4 ] || usage; fetch "$@" ;;
+    cancel-run) [ $# -eq 0 ] || usage; cancel_run ;;
     pinned) [ $# -ge 1 ] || usage; pinned "$@" ;;
     *) usage ;;
 esac
