@@ -185,3 +185,13 @@ fn an_update_with_no_fields_is_empty_json() {
     let text = serde_json::to_string(&UpdateModelRequest::default()).unwrap();
     assert_eq!(text, "{}");
 }
+
+#[test]
+fn a_number_in_the_manifest_reads_the_same_after_printing() {
+    // Without exact float parsing this value reads back one unit in the last place away.
+    let text = r#"{"ref":"refs/heads/main","expected_head":null,"manifest":{"entries":[7777777777777777177777777777777777777777777777777777777777777777777777777777777777777777777777777777]},"signatures":[]}"#;
+    let first: CommitBody = serde_json::from_str(text).unwrap();
+    let printed = serde_json::to_string(&first).unwrap();
+    let second: CommitBody = serde_json::from_str(&printed).unwrap();
+    assert_eq!(first, second);
+}

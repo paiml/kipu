@@ -72,7 +72,7 @@ jobs:
       - name: Runner has what the job needs
         run: scripts/ci-tools.sh need cargo rustup git grep
       - name: Install pinned pmat
-        run: scripts/ci-tools.sh ensure pmat pmat 3.48.3
+        run: scripts/ci-tools.sh pinned pmat
       - name: make fmt-check lint satd complexity test
         run: make fmt-check lint satd complexity test
 
@@ -84,6 +84,9 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_HOME: ${{ github.workspace }}/../cargo-home-${{ github.job }}
+      # The instrumented workspace build saturates small ephemeral runners until the runner agent
+      # loses contact with GitHub. Two compile jobs leave it room to keep reporting.
+      CARGO_BUILD_JOBS: "2"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -92,8 +95,7 @@ jobs:
         run: scripts/ci-tools.sh need cargo rustup git
       - name: Install pinned pmat and cargo-llvm-cov
         run: |
-          scripts/ci-tools.sh ensure pmat pmat 3.48.3
-          scripts/ci-tools.sh ensure cargo-llvm-cov cargo-llvm-cov 0.6.23
+          scripts/ci-tools.sh pinned pmat cargo-llvm-cov
       - name: make enforce
         run: make enforce
 
@@ -326,7 +328,7 @@ jobs:
       - name: Runner has what the job needs
         run: scripts/ci-tools.sh need cargo rustup
       - name: Install pinned cargo-llvm-cov
-        run: scripts/ci-tools.sh ensure cargo-llvm-cov cargo-llvm-cov 0.6.23
+        run: scripts/ci-tools.sh pinned cargo-llvm-cov
       - name: make cov
         run: make cov
 
