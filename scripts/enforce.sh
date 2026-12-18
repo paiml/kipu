@@ -29,7 +29,9 @@ cleanup() {
 trap cleanup EXIT
 
 echo "==> coverage report for pmat"
-cargo llvm-cov --workspace --lcov --output-path lcov.info >/dev/null
+# Dependencies' sources are left out wherever CARGO_HOME is: cargo-llvm-cov only recognises the
+# default ~/.cargo, and a CI job with its own cargo directory would otherwise count them.
+cargo llvm-cov --workspace --ignore-filename-regex '/(registry|git)/(src|checkouts)/' --lcov --output-path lcov.info >/dev/null
 
 status=0
 for dir in "${crates[@]}"; do
