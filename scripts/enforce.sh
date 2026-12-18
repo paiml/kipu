@@ -29,23 +29,27 @@ cleanup() {
 trap cleanup EXIT
 
 echo "==> coverage report for pmat"
-cargo llvm-cov --workspace --lcov --output-path lcov.info >/dev/null
+# Dependencies' sources are left out wherever CARGO_HOME is: cargo-llvm-cov only recognises the
+# default ~/.cargo, and a CI job with its own cargo directory would otherwise count them.
+cargo llvm-cov --workspace --ignore-filename-regex '/(registry|git)/(src|checkouts)/' --lcov --output-path lcov.info >/dev/null
 
 status=0
 for dir in "${crates[@]}"; do
     name="$(basename "$dir")"
     cp lcov.info "${dir}lcov.info"
     out="$(pmat enforce extreme --dry-run -p "$dir" 2>&1 || true)"
-    rm -f "${dir}lcov.info"
     state="$(printf '%s\n' "$out" | grep -E '^State:' | tail -1 | sed 's/^State: *//')"
     violations="$(printf '%s\n' "$out" | grep -E '^Violations:' | tail -1 | sed 's/^Violations: *//')"
     if [ "$state" = "Complete" ] && ! printf '%s\n' "$out" | grep -q "not measured"; then
         echo "ok    ${name}"
     else
         echo "FAIL  ${name}: state=${state:-unknown} violations=${violations:-?}"
-        printf '%s\n' "$out" | grep -E "not measured|Found [0-9]+ duplicate" | sed 's/^/        /' || true
+        # pmat's summary does not name the failing check, so run it again with debug output.
+        pmat enforce extreme --dry-run --debug -p "$dir" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | grep -viE 'duplicate|dead code|>> ' | tail -n 60 | sed 's/^/        /' || true
+        echo "        lcov.info: $(wc -c < "${dir}lcov.info") bytes, $(grep -c '^SF:' "${dir}lcov.info") files; first source: $(grep -m1 '^SF:' "${dir}lcov.info")"
         status=1
     fi
+    rm -f "${dir}lcov.info"
 done
 
 if [ "$status" -ne 0 ]; then

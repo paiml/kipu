@@ -255,7 +255,7 @@ def main():
     try:
         browser.goto(f"{base}/login")
         browser.js(f"document.querySelector('input[name=handle]').value = {json.dumps(a.handle)}; document.querySelector('input[name=password]').value = {json.dumps(a.password)}; document.querySelector('form').submit();")
-        browser.wait("location.pathname === '/'", 30, "sign-in did not finish")
+        browser.wait("location.pathname === '/models'", 30, "sign-in did not finish")
         check(True, "signed in")
         browser.goto(f"{base}/models/new")
         browser.js(f"document.querySelector('input[name=name]').value = {json.dumps(name)}; document.querySelector('form[action=\"/models/new\"]').submit();")

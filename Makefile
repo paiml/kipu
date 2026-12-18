@@ -34,7 +34,7 @@ gate: fmt-check lint satd complexity test enforce
 # The floor is the last measured value, rounded down (96.4% on 2026-12-15). It only goes up.
 # Set LLVM_COV and LLVM_PROFDATA if llvm-tools-preview is not installed through rustup.
 cov:
-	cargo llvm-cov --workspace --fail-under-lines 95
+	cargo llvm-cov --workspace --ignore-filename-regex '/(registry|git)/(src|checkouts)/' --fail-under-lines 95
 
 # Technical-debt grade; fails below 90.
 tdg:
