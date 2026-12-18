@@ -5,6 +5,7 @@
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{bail, Context as _, Result};
@@ -69,12 +70,22 @@ pub(crate) fn write_random_file(path: &Path, len: u64, seed: u64) -> Result<()> 
     Ok(())
 }
 
-/// A new run id: the current time in nanoseconds, so every run pushes content that differs.
+/// A new run id: the current time in nanoseconds, so every run pushes content that differs. Two
+/// calls never return the same id, even on a clock that ticks more coarsely than a nanosecond.
 pub(crate) fn new_run_id() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_nanos());
-    u64::try_from(nanos).unwrap_or(u64::MAX)
+    let now = u64::try_from(nanos).unwrap_or(u64::MAX);
+    let mut last = LAST.load(Ordering::Relaxed);
+    loop {
+        let next = now.max(last.saturating_add(1));
+        match LAST.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(seen) => last = seen,
+        }
+    }
 }
 
 /// The contents of `run.json` for a run and a step of that run.

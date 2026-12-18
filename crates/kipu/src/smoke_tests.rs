@@ -143,6 +143,24 @@ fn the_run_document_names_the_run_and_the_step() {
 }
 
 #[test]
+fn run_ids_and_scratch_directories_never_repeat_across_threads() {
+    let threads: Vec<_> = (0..8)
+        .map(|_| std::thread::spawn(|| (0..500).map(|_| new_run_id()).collect::<Vec<_>>()))
+        .collect();
+    let mut ids: Vec<u64> = threads
+        .into_iter()
+        .flat_map(|thread| thread.join().unwrap())
+        .collect();
+    let total = ids.len();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), total);
+
+    let scratches: Vec<_> = (0..200).map(|_| Scratch::create("run").unwrap()).collect();
+    assert_eq!(scratches.len(), 200);
+}
+
+#[test]
 fn equal_files_compare_equal_and_a_single_changed_byte_does_not() {
     let dir = TempDir::new().unwrap();
     let (a, b, short) = (
