@@ -43,8 +43,8 @@ for dir in "${crates[@]}"; do
         echo "ok    ${name}"
     else
         echo "FAIL  ${name}: state=${state:-unknown} violations=${violations:-?}"
-        # Everything after the analysis chatter: the state, the score and the violations themselves.
-        printf '%s\n' "$out" | sed 's/\x1b\[[0-9;]*m//g' | grep -vE '^( *>>|Analyzing|⏰|📊|📝|📄|☠️|warning: --threshold)' | tail -n 40 | sed 's/^/        /' || true
+        # pmat does not name the failing check in its summary, so show everything it printed.
+        printf '%s\n' "$out" | sed 's/\x1b\[[0-9;]*m//g' | tail -n 80 | sed 's/^/        /' || true
         status=1
     fi
 done
