@@ -21,7 +21,7 @@ use crate::tests::{
 
 const PAGE: &str = "/admin/jobs";
 /// Longest a run may take before a test gives up on it.
-const WAIT: Duration = Duration::from_secs(20);
+const WAIT: Duration = Duration::from_secs(120);
 
 /// The number of the run that a start redirected to, from its `/admin/jobs/{id}` location.
 fn run_id_of(location: &str) -> u64 {

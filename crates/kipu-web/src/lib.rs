@@ -5,6 +5,7 @@ pub mod account;
 pub mod admin;
 pub mod admin_storage;
 pub mod assets;
+pub mod card_editor;
 pub mod card_page;
 pub mod catalog;
 pub mod components;

@@ -90,7 +90,11 @@ Both run as jobs inside the server, one at a time. A job that was running when t
 
 ## Web interface
 
-Pages are rendered on the server and work without JavaScript. Small scripts add the theme toggle, copy buttons, the browser uploader, the landing-page dust background and live search. All assets are served from the same origin under a strict Content Security Policy: no inline script or style, no remote fonts or images. Light and dark themes follow the system setting and can be switched by hand. The `/models` page lists the models the caller may see, newest first, with a sidebar of categories, libraries, licenses and owners.
+Pages are rendered on the server and work without JavaScript. Small scripts add the theme toggle, copy buttons, the browser uploader, the live preview of the card editor, the landing-page dust background and live search. All assets are served from the same origin under a strict Content Security Policy: no inline script or style, no remote fonts or images. Light and dark themes follow the system setting and can be switched by hand. The `/models` page lists the models the caller may see, newest first, with a sidebar of categories, libraries, licenses and owners.
+
+### Model card editor
+
+People who may push can edit a model's `README.md` in the browser at `/models/{namespace}/{name}/edit`, either as a form (license, tags, languages and so on, and the Markdown body) or as plain text. The form rewrites only the lines of the fields that changed: comments, unknown keys, evaluation results and the order of the keys stay as they were. Front matter that the form cannot rewrite faithfully opens as text instead. Saving commits to the default branch like any push. If the branch moved in the meantime, nothing is saved and the page keeps what was typed.
 
 ## Security notes
 

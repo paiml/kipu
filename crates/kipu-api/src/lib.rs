@@ -37,7 +37,10 @@ mod api_csrf;
 mod api_json;
 mod browse;
 mod card_data;
+mod card_draft;
+mod card_edit_pages;
 mod card_pages;
+mod card_preview;
 mod catalog;
 mod chrome;
 mod commit;
@@ -65,6 +68,7 @@ mod refs;
 mod repo_auth;
 mod settings_pages;
 mod staging;
+mod stored_bytes;
 mod team_pages;
 mod teams;
 mod transfer;
@@ -80,6 +84,10 @@ mod admin_tests;
 mod auth_tests;
 #[cfg(test)]
 mod browser_tests;
+#[cfg(test)]
+mod card_edit_tests;
+#[cfg(test)]
+mod card_preview_tests;
 #[cfg(test)]
 mod card_tests;
 #[cfg(test)]

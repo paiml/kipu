@@ -306,8 +306,8 @@ fn gc_table(report: &GcReport) -> Markup {
                         @if report.confirmed {
                             th scope="col" { "Removed" }
                         }
-                        th scope="col" { "Kept" }
-                        th scope="col" { "Failed" }
+                        th scope="col" class="num" { "Kept" }
+                        th scope="col" class="num" { "Failed" }
                     }
                 }
                 tbody {
@@ -374,12 +374,12 @@ fn fsck_table(report: &FsckReport) -> Markup {
                 thead {
                     tr {
                         th scope="col" { "Storage" }
-                        th scope="col" { "Checked" }
-                        th scope="col" { "Missing" }
-                        th scope="col" { "Wrong size" }
-                        th scope="col" { "Corrupt" }
-                        th scope="col" { "Unreadable" }
-                        th scope="col" { "Untracked" }
+                        th scope="col" class="num" { "Checked" }
+                        th scope="col" class="num" { "Missing" }
+                        th scope="col" class="num" { "Wrong size" }
+                        th scope="col" class="num" { "Corrupt" }
+                        th scope="col" class="num" { "Unreadable" }
+                        th scope="col" class="num" { "Untracked" }
                     }
                 }
                 tbody {

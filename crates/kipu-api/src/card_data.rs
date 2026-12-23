@@ -21,9 +21,9 @@ use crate::models::can_see;
 use crate::state::AppState;
 
 /// The card file at the top of a repository.
-const CARD_PATH: &str = "README.md";
+pub(crate) const CARD_PATH: &str = "README.md";
 /// Largest card that is read and rendered, in bytes.
-const MAX_CARD_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_CARD_BYTES: u64 = 1024 * 1024;
 /// Most safetensors files whose headers are read for a parameter count.
 const MAX_HEADER_FILES: usize = 16;
 
@@ -154,7 +154,7 @@ async fn read_card(
 }
 
 /// A stored blob as text, lossily decoded; `None` when it cannot be read.
-async fn read_text(state: &AppState, repo: &Repo, blake3: &Digest) -> Option<String> {
+pub(crate) async fn read_text(state: &AppState, repo: &Repo, blake3: &Digest) -> Option<String> {
     let store = state.blobs_of(repo).ok()?;
     let stream = store.get(blake3, None).await.ok()?;
     let bytes = collect(stream).await.ok()?;

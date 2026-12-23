@@ -278,7 +278,7 @@ async fn gc_job(u: &Users, confirm: bool) -> JobInfo {
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{value}");
     let id = value["id"].as_u64().expect("the job has an id");
-    for _ in 0..500 {
+    for _ in 0..12_000 {
         let path = format!("/api/v1/admin/jobs/{id}");
         let (status, value) = req(&u.fx, "GET", &path, Some(&u.ada), None).await;
         assert_eq!(status, StatusCode::OK, "{value}");

@@ -430,3 +430,69 @@ fn the_card_html_is_the_only_unescaped_card_data() {
     assert!(out.contains("<em>safe</em>"), "{out}");
     assert!(out.contains("&lt;em&gt;not raw&lt;/em&gt;"), "{out}");
 }
+
+/// Address of the card editor of the test model.
+const EDIT_HREF: &str = "href=\"/models/ada/weights/edit\"";
+
+/// The header of a viewer who may not push.
+fn reader() -> ModelHeader<'static> {
+    ModelHeader {
+        can_push: false,
+        can_admin: false,
+        ..header()
+    }
+}
+
+#[test]
+fn writers_on_the_default_branch_get_the_edit_card_button() {
+    let out = page(&header(), &card(CardState::Rendered), &empty_meta());
+    assert!(
+        out.contains(EDIT_HREF) && out.contains(">Edit card</a>"),
+        "{out}"
+    );
+}
+
+#[test]
+fn readers_get_no_edit_card_button() {
+    let out = page(&reader(), &card(CardState::Rendered), &empty_meta());
+    assert!(!out.contains("/edit"), "{out}");
+    assert!(!out.contains("Edit card"), "{out}");
+}
+
+#[test]
+fn a_pinned_revision_gets_no_edit_card_button() {
+    let pinned = ModelHeader {
+        pinned: true,
+        ..header()
+    };
+    let out = page(&pinned, &card(CardState::Rendered), &empty_meta());
+    assert!(!out.contains("Edit card"), "{out}");
+    assert!(!out.contains("/edit"), "{out}");
+}
+
+#[test]
+fn a_missing_card_offers_create_to_writers_and_not_edit() {
+    let out = page(&header(), &card(CardState::Missing), &empty_meta());
+    assert!(
+        out.contains(EDIT_HREF) && out.contains(">Create a model card</a>"),
+        "{out}"
+    );
+    assert!(!out.contains("Edit card"), "{out}");
+}
+
+#[test]
+fn a_missing_card_offers_no_create_button_to_readers() {
+    let out = page(&reader(), &card(CardState::Missing), &empty_meta());
+    assert!(!out.contains("Create a model card"), "{out}");
+    assert!(!out.contains("/edit"), "{out}");
+}
+
+#[test]
+fn a_missing_card_on_a_pinned_revision_offers_no_create_button() {
+    let pinned = ModelHeader {
+        pinned: true,
+        ..header()
+    };
+    let out = page(&pinned, &card(CardState::Missing), &empty_meta());
+    assert!(!out.contains("Create a model card"), "{out}");
+}

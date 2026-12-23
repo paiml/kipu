@@ -22,6 +22,7 @@ fi
 
 crates=(crates/*/)
 cleanup() {
+    rm -f "${tests_log:-}"
     for dir in "${crates[@]}"; do
         rm -f "${dir}lcov.info"
     done
@@ -31,7 +32,12 @@ trap cleanup EXIT
 echo "==> coverage report for pmat"
 # Dependencies' sources are left out wherever CARGO_HOME is: cargo-llvm-cov only recognises the
 # default ~/.cargo, and a CI job with its own cargo directory would otherwise count them.
-cargo llvm-cov --workspace --ignore-filename-regex '/(registry|git)/(src|checkouts)/' --lcov --output-path lcov.info >/dev/null
+# The test output is only shown when a test fails, from the first failure on.
+tests_log="$(mktemp)"
+if ! cargo llvm-cov --workspace --ignore-filename-regex '/(registry|git)/(src|checkouts)/' --lcov --output-path lcov.info >"$tests_log"; then
+    sed -n '/^failures:/,$p' "$tests_log"
+    exit 1
+fi
 
 status=0
 for dir in "${crates[@]}"; do

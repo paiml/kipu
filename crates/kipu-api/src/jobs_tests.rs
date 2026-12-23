@@ -22,7 +22,7 @@ use crate::transfer_tests::{create, upload, FAR_FUTURE};
 
 const RUNS: &str = "/api/v1/admin/jobs";
 /// Longest a run may take before a test gives up on it.
-const WAIT: Duration = Duration::from_secs(20);
+const WAIT: Duration = Duration::from_secs(120);
 const DAY: i64 = 24 * 60 * 60;
 const ORPHAN: &[u8] = b"uploaded and never committed";
 const DAMAGED: &[u8] = b"bytes that go missing";

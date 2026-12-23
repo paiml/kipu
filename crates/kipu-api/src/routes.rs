@@ -70,6 +70,8 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::access_pages::routes())
         .merge(crate::jobs_api::routes())
         .merge(crate::job_pages::routes())
+        .merge(crate::card_preview::routes())
+        .merge(crate::card_edit_pages::routes())
         .fallback(fallback)
         .layer(from_fn_with_state(
             state.clone(),
