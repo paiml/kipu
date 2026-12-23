@@ -114,17 +114,19 @@ cancel_run() {
 }
 
 # The tests write many small databases and blobs, and every write is synced to disk. On a runner
-# with a slow or busy disk that takes most of the time, and the files are thrown away anyway. Without
-# a usable /dev/shm the command runs with the usual temporary directory.
+# with a slow or busy disk that takes most of the time, and the files are thrown away anyway. The
+# whole suite needs about 250 MB. A container often has only 64 MB in /dev/shm: with less than 2 GB
+# free there, the command runs with the usual temporary directory.
 memory_tmp() {
-    local dir
-    if ! dir="$(mktemp -d /dev/shm/kipu-ci.XXXXXX 2>/dev/null)"; then
-        echo "::warning::no writable /dev/shm, using the usual temporary directory" >&2
+    local shm="${KIPU_CI_SHM:-/dev/shm}" dir free
+    free="$(df --output=avail -k "$shm" 2>/dev/null | tail -n 1)" || free=0
+    if [ "${free:-0}" -lt 2097152 ] || ! dir="$(mktemp -d "$shm/kipu-ci.XXXXXX" 2>/dev/null)"; then
+        echo "temporary files: usual directory, too little room in $shm"
         "$@"
         return
     fi
+    echo "temporary files: $dir"
     trap "rm -rf '$dir'" EXIT
-    df -h "$dir"
     TMPDIR="$dir" "$@"
 }
 
