@@ -34,6 +34,7 @@ The server reads one TOML file. The example is [deploy/kipu.example.toml](../dep
 | `[server] listen` | Address to bind. Defaults to loopback, `127.0.0.1:8080`. |
 | `[server] base_url` | Public address that users and clients see. |
 | `[database] url` | Database location. `sqlite://` URLs are the default for a single node. |
+| `[gc]` | Garbage collection; see [Storage maintenance](#storage-maintenance). |
 | `[storage.<name>]` | A blob backend. `kind = "local"` needs `root`; for `kind = "s3"` see [S3-compatible storage](#s3-compatible-storage). `smb` is planned. When any backend is configured, one must be named `default`: new models use it unless told otherwise. |
 
 Rules that apply to every key:
@@ -118,8 +119,32 @@ Keep backups of the database and of each storage backend.
 - Logs are structured. OpenTelemetry export exists in the design and is off by default.
 - Use an HTTP probe from your orchestrator for health. The container image has no health check of its own.
 
-## Storage administration (planned)
+## Storage maintenance
 
-- `kipu fsck` re-hashes a backend and reports mismatches.
-- `kipu gc` runs mark-and-sweep garbage collection. It is a dry run unless confirmed, and it keeps unreferenced blobs for a 7-day grace period by default.
-- `kipu migrate` moves a repository between backends.
+Two jobs look after stored files. Instance administrators start them under **Administration**, **Maintenance** (`/admin/jobs`), where every run and its report is listed, or from the command line with a token that has the `models:admin` scope and is not limited to some namespaces. One job runs at a time, on the server; `kipu gc` and `kipu fsck` wait for it and print its report.
+
+### Garbage collection
+
+Deleting a branch or a model, or giving up on an upload, leaves files and revisions behind that nothing uses. They are removed in two steps, so that a mistake can still be undone:
+
+1. A run marks everything that is unused. The server makes such a run once a day, and it removes nothing by default.
+2. What has been marked for the grace period, 7 days, is due. `kipu gc` shows how much that is; `kipu gc --confirm` removes it. If something is used again in the meantime, it loses its mark.
+
+| Key | Meaning |
+| --- | --- |
+| `[gc] grace_days` | Days between the mark and the removal. Defaults to 7; `0` makes everything unused due at once. |
+| `[gc] automatic` | `true` lets the daily run remove what is due. Defaults to `false`. |
+
+- A deleted branch takes the revisions with it that no other branch or tag leads to. A model that is only soft-deleted keeps all of its files.
+- Files in a backend that the database does not know count as unused, too. **Never point two Kipu servers, or two backends of one server, at the same directory or bucket prefix**: each would remove the files of the other. Two sections with the same location stop the server at startup, but a second server cannot be detected.
+- After restoring an older database, files pushed since that backup are unknown to it. Set `automatic = false` before you start the server, and do not confirm a run until you are sure that they are not needed.
+
+### Integrity check
+
+`kipu fsck` reads every stored file, hashes it and reports files that are missing, have the wrong size, are corrupt or cannot be read, with the models that use them. It changes nothing. `--quick` compares names and sizes only, and `--storage NAME` checks one backend. The command exits with an error when something is damaged, so it can run from a scheduler. A full check reads everything, which takes time and, on S3, may cost money.
+
+To repair a damaged file, restore it from a copy of the backend. "Untracked" files are not damage: garbage collection removes them after the grace period.
+
+### Moving models (planned)
+
+`kipu migrate` moves a repository between backends.

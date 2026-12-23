@@ -113,7 +113,7 @@ fn resolve_connection(global: &GlobalArgs) -> Result<remote::Remote> {
 }
 
 /// Build the client from the merged flag and environment values, then the configuration file.
-fn connect(global: &GlobalArgs) -> Result<Client> {
+pub(crate) fn connect(global: &GlobalArgs) -> Result<Client> {
     let remote = resolve_connection(global)?;
     let config = ClientConfig {
         endpoint: remote.endpoint,

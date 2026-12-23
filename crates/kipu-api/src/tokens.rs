@@ -21,12 +21,11 @@ use serde_json::json;
 
 use crate::auth::{Auth, Principal, TOKEN_PREFIX};
 use crate::csrf;
-use crate::http::{html_with_optional_cookie, respond_problem, see_other_with_cookies};
-use crate::problem::ProblemKind;
+use crate::http::{html_with_optional_cookie, see_other_with_cookies};
 use crate::session;
 use crate::settings::{
-    audit, browser_post, browser_principal, field_pairs, internal_failure, no_store, store_failure,
-    BrowserPost, EMPTY_DETAIL,
+    audit, browser_post, browser_principal, field_pairs, internal_failure, no_store,
+    page_not_found, store_failure, BrowserPost, EMPTY_DETAIL,
 };
 use crate::state::AppState;
 use crate::validate::FieldError;
@@ -495,12 +494,12 @@ pub async fn revoke_submit(
         Err(response) => return response,
     };
     let Ok(token_id) = EntityId::parse_as(IdKind::Token, &id) else {
-        return not_found(&state, &uri, &headers);
+        return page_not_found(&state, &uri, &headers, NOT_FOUND_DETAIL);
     };
     let owner = owner_of(&principal);
     match state.meta.revoke_token(&owner, token_id).await {
         Ok(true) => revoked(&state, &uri, &headers, &owner, token_id).await,
-        Ok(false) => not_found(&state, &uri, &headers),
+        Ok(false) => page_not_found(&state, &uri, &headers, NOT_FOUND_DETAIL),
         Err(err) => store_failure(&state, &uri, &headers, &err),
     }
 }
@@ -526,15 +525,4 @@ async fn revoked(
         Ok(()) => see_other_with_cookies(TOKENS_PATH, &[]),
         Err(err) => store_failure(state, uri, headers, &err),
     }
-}
-
-/// The 404 answer for a token that is not the caller's, or does not exist.
-fn not_found(state: &AppState, uri: &Uri, headers: &HeaderMap) -> Response {
-    respond_problem(
-        state,
-        uri.path(),
-        headers,
-        ProblemKind::NotFound,
-        NOT_FOUND_DETAIL,
-    )
 }

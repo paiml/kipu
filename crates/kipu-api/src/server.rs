@@ -18,6 +18,7 @@ pub async fn serve(config: Config) -> Result<(), ServeError> {
     let state = AppState::open(config).await?;
     let listener = TcpListener::bind(listen).await?;
     tracing::info!(address = %listener.local_addr()?, "kipu is listening");
+    tokio::spawn(crate::maintenance::run_daily(state.clone()));
     serve_on(listener, state, shutdown_signal()).await
 }
 

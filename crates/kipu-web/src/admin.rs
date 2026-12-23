@@ -92,6 +92,8 @@ pub enum AdminTab {
     Users,
     /// The storage backends and their state.
     Storage,
+    /// Garbage collection and integrity checks.
+    Jobs,
     /// The audit log.
     Audit,
 }
@@ -102,7 +104,8 @@ impl AdminTab {
             Self::Overview => 0,
             Self::Users => 1,
             Self::Storage => 2,
-            Self::Audit => 3,
+            Self::Jobs => 3,
+            Self::Audit => 4,
         }
     }
 }
@@ -126,6 +129,11 @@ pub(crate) fn admin_page(viewer: &Viewer<'_>, tab: AdminTab, title: &str, body: 
             count: None,
         },
         Tab {
+            label: "Maintenance",
+            href: "/admin/jobs",
+            count: None,
+        },
+        Tab {
             label: "Audit log",
             href: "/admin/audit",
             count: None,
@@ -142,7 +150,8 @@ pub(crate) fn admin_page(viewer: &Viewer<'_>, tab: AdminTab, title: &str, body: 
     )
 }
 
-fn plural(count: u64, one: &'static str, many: &'static str) -> &'static str {
+/// `one` when `count` is exactly one, otherwise `many`.
+pub(crate) fn plural(count: u64, one: &'static str, many: &'static str) -> &'static str {
     if count == 1 {
         one
     } else {

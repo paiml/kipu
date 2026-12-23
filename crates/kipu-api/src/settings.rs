@@ -187,6 +187,16 @@ pub(crate) fn store_failure(
     internal_failure(state, uri, headers)
 }
 
+/// The 404 page with `detail`, for something that does not exist or is not the caller's.
+pub(crate) fn page_not_found(
+    state: &AppState,
+    uri: &Uri,
+    headers: &HeaderMap,
+    detail: &str,
+) -> Response {
+    respond_problem(state, uri.path(), headers, ProblemKind::NotFound, detail)
+}
+
 /// The generic 500 answer for a failed settings request.
 pub(crate) fn internal_failure(state: &AppState, uri: &Uri, headers: &HeaderMap) -> Response {
     respond_problem(

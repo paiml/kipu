@@ -12,6 +12,7 @@ mod download;
 mod error;
 mod hashing;
 mod http;
+mod jobs;
 mod lifecycle;
 mod orgs;
 mod place;
@@ -32,9 +33,13 @@ mod hashing_tests;
 #[cfg(test)]
 mod http_tests;
 #[cfg(test)]
+mod jobs_tests;
+#[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
 mod mock_fixtures;
+#[cfg(test)]
+mod mock_jobs;
 #[cfg(test)]
 mod mock_lifecycle;
 #[cfg(test)]

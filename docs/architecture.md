@@ -77,12 +77,16 @@ What an organization role allows:
 
 Maintainers and members see and change a private model only through a repository role. Whoever creates a model in an organization gets the admin role on it. Members can leave an organization or a team themselves, and leaving an organization removes the roles they held on its models. Each profile field and the member list has its own visibility: public, signed-in accounts or members.
 
-Sign-ins, token and profile changes, organization, team and access changes, visibility changes, deletions, purges and user-management actions are written to an audit log.
+Sign-ins, token and profile changes, organization, team and access changes, visibility changes, deletions, purges, garbage collections that removed something, integrity checks that found damage and user-management actions are written to an audit log.
 
 ## Lifecycle
 
 - **Soft delete** hides a repository and keeps its name and data for a restore window.
 - **Purge** removes the bytes of one file from the blob store for good, records a tombstone, and refuses the same bytes on a later push by default.
+- **Garbage collection** removes revisions that no branch or tag leads to, and blobs that no revision lists. Reachability follows the parents of every revision, so history stays complete. A run first marks what is unused; only a mark older than the grace period allows a removal, and it is checked again in the transaction that gives the blob up. The database row goes before the bytes, so a crash leaves an unlisted file for the next run and never a listed file without bytes. A per-blob lock keeps a removal apart from an upload of the same bytes.
+- **Integrity check** compares each backend with the database and re-hashes the files. It only reports.
+
+Both run as jobs inside the server, one at a time. A job that was running when the server stopped is shown as interrupted.
 
 ## Web interface
 

@@ -29,7 +29,9 @@ satd:
 		(echo "SATD comments found" && exit 1)
 
 # Everything CI runs, in fail-fast order.
-gate: fmt-check lint satd complexity test enforce
+# The tests come before the complexity gate: pmat runs them again with a time limit, which should not
+# have to cover compiling them.
+gate: fmt-check lint satd test complexity enforce
 
 # The floor is the last measured value, rounded down (96.4% on 2026-12-15). It only goes up.
 # Set LLVM_COV and LLVM_PROFDATA if llvm-tools-preview is not installed through rustup.

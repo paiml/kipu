@@ -11,6 +11,7 @@ pub mod components;
 pub mod dates;
 pub mod design;
 pub mod icons;
+pub mod jobs;
 pub mod layout;
 pub mod markdown;
 pub mod model_access;

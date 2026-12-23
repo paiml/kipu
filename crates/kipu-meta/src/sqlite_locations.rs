@@ -18,6 +18,8 @@ const INSERT_BLOB: &str = "INSERT INTO blobs (blake3, sha256, size, backend, sta
      WHERE blobs.state = 'purged'";
 const ADD_LOCATION: &str = "INSERT INTO blob_locations (blake3, backend) VALUES (?, ?) \
      ON CONFLICT (blake3, backend) DO NOTHING";
+/// A recorded blob is no longer unused on this backend, so its garbage collection mark goes.
+const CLEAR_MARK: &str = "DELETE FROM gc_blob_marks WHERE backend = ? AND blake3 = ?";
 /// The size of a present blob located on a backend; the commit check uses it.
 pub(crate) const SIZE_ON: &str = "SELECT b.size FROM blobs b \
      JOIN blob_locations l ON l.blake3 = b.blake3 \
@@ -58,6 +60,11 @@ pub(crate) async fn put_blob_record(pool: &SqlitePool, record: BlobRecord) -> Re
     sqlx::query(ADD_LOCATION)
         .bind(record.blake3.hex())
         .bind(&record.backend)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query(CLEAR_MARK)
+        .bind(&record.backend)
+        .bind(record.blake3.hex())
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -106,7 +113,7 @@ pub(crate) async fn backend_totals(pool: &SqlitePool) -> Result<Vec<BackendTotal
 }
 
 /// Read a blob row; the backend is the one the caller asked for.
-fn blob_from_row(row: &SqliteRow, backend: &str) -> Result<BlobRecord> {
+pub(crate) fn blob_from_row(row: &SqliteRow, backend: &str) -> Result<BlobRecord> {
     let blake3: String = row.try_get("blake3")?;
     let sha256: Option<String> = row.try_get("sha256")?;
     let size: i64 = row.try_get("size")?;

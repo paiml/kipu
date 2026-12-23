@@ -32,10 +32,12 @@ const PURGED_IN_REVISION: &str = "SELECT DISTINCT e.blake3 FROM revision_entries
      JOIN blobs b ON b.blake3 = e.blake3 \
      WHERE e.repo_id = ? AND e.revision_id = ? AND b.state = 'purged'";
 /// Statements that remove the rows of a repository, children before parents.
-const REPO_CHILDREN: [&str; 7] = [
+const REPO_CHILDREN: [&str; 9] = [
     "DELETE FROM signatures WHERE repo_id = ?",
     "DELETE FROM revision_entries WHERE repo_id = ?",
     "DELETE FROM refs WHERE repo_id = ?",
+    "DELETE FROM gc_revision_marks WHERE repo_id = ?",
+    "DELETE FROM revision_parents WHERE repo_id = ?",
     "DELETE FROM revisions WHERE repo_id = ?",
     "DELETE FROM repo_grants WHERE repo_id = ?",
     "DELETE FROM redirects WHERE repo_id = ?",

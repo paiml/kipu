@@ -75,8 +75,8 @@ jobs:
         run: scripts/ci-tools.sh need cargo rustup git grep
       - name: Install pinned pmat
         run: scripts/ci-tools.sh pinned pmat
-      - name: make fmt-check lint satd complexity test
-        run: make fmt-check lint satd complexity test
+      - name: make fmt-check lint satd test complexity
+        run: make fmt-check lint satd test complexity
       - name: Stop the rest of the run
         if: failure()
         env:

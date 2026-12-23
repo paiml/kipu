@@ -188,32 +188,16 @@ mod tests {
     use axum::http::{header, StatusCode};
     use kipu_core::Visibility;
     use kipu_meta::NewRepo;
-    use tempfile::TempDir;
 
     use super::*;
     use crate::auth_tests::{account_id, add_grace, get_with, make_token, WithHeader};
     use crate::settings_tests::session_for;
     use crate::tests::{
-        complete_setup, fixture, fixture_with_config, send, text_of, Fixture, HTML, PASSWORD,
+        complete_setup, fixture, send, text_of, two_backends, Fixture, HTML, PASSWORD,
     };
     use crate::transfer_tests::FAR_FUTURE;
 
     const LIMIT: Duration = Duration::from_secs(5);
-
-    /// A fixture with `ada` as administrator and a second local backend called `archive`. The
-    /// returned directory is that backend and must outlive the test.
-    async fn two_backends() -> (Fixture, TempDir) {
-        let archive = TempDir::new().unwrap();
-        let root = archive.path().to_path_buf();
-        let fx = fixture_with_config(move |config| {
-            config
-                .storage
-                .insert("archive".to_owned(), StorageKind::Local { root });
-        })
-        .await;
-        complete_setup(&fx, "ada", PASSWORD).await;
-        (fx, archive)
-    }
 
     /// The status and body of the storage page for a browser session.
     async fn page_of(fx: &Fixture, cookie: &str) -> (StatusCode, String) {

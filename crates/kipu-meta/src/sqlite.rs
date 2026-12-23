@@ -59,6 +59,8 @@ const INSERT_REVISION: &str = "INSERT INTO revisions \
      ON CONFLICT (repo_id, id) DO NOTHING";
 const INSERT_ENTRY: &str = "INSERT INTO revision_entries \
      (repo_id, revision_id, path, blake3, size, mode) VALUES (?, ?, ?, ?, ?, ?)";
+const INSERT_PARENT: &str = "INSERT INTO revision_parents (repo_id, revision_id, parent_id) \
+     VALUES (?, ?, ?) ON CONFLICT (repo_id, revision_id, parent_id) DO NOTHING";
 const CREATE_REF: &str = "INSERT INTO refs (repo_id, name, revision_id, updated_at, updated_by) \
      VALUES (?, ?, ?, ?, ?) ON CONFLICT (repo_id, name) DO NOTHING";
 const ADVANCE_REF: &str = "UPDATE refs SET revision_id = ?, updated_at = ?, updated_by = ? \
@@ -767,6 +769,7 @@ async fn write_revision(conn: &mut SqliteConnection, req: &CommitRequest) -> Res
         .execute(&mut *conn)
         .await
         .map_err(classify)?;
+    insert_parent(&mut *conn, req).await?;
     if inserted.rows_affected() == 0 {
         return Ok(());
     }
@@ -775,6 +778,21 @@ async fn write_revision(conn: &mut SqliteConnection, req: &CommitRequest) -> Res
         check_blob(&mut *conn, &backend, entry).await?;
         insert_entry(&mut *conn, req, entry).await?;
     }
+    Ok(())
+}
+
+/// Record the head the commit moved from as the parent of the revision.
+async fn insert_parent(conn: &mut SqliteConnection, req: &CommitRequest) -> Result<()> {
+    let Some(parent) = req.expected_head else {
+        return Ok(());
+    };
+    sqlx::query(INSERT_PARENT)
+        .bind(req.repo_id.to_string())
+        .bind(req.revision_id.to_string())
+        .bind(parent.to_string())
+        .execute(conn)
+        .await
+        .map_err(classify)?;
     Ok(())
 }
 

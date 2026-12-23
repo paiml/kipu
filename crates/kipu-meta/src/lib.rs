@@ -6,17 +6,23 @@
 
 pub mod conformance;
 mod conformance_admin;
+mod conformance_gc;
+mod conformance_jobs;
 mod conformance_lifecycle;
 mod conformance_locations;
 mod conformance_orgs;
 mod conformance_teams;
 mod conformance_transfer;
 mod lifecycle;
+mod maintenance;
 mod orgs;
 pub mod sqlite;
 mod sqlite_admin;
+mod sqlite_gc;
+mod sqlite_jobs;
 mod sqlite_lifecycle;
 mod sqlite_locations;
+mod sqlite_maintenance;
 mod sqlite_orgs;
 mod sqlite_teams;
 mod sqlite_transfer;
@@ -30,6 +36,7 @@ use async_trait::async_trait;
 use kipu_core::{CoreError, Digest, EntityId, Visibility};
 
 pub use lifecycle::Tombstone;
+pub use maintenance::{BlobMark, Job, JobKind, JobState, MaintenanceStore, RevisionMarks};
 pub use orgs::{
     FieldVisibility, Invitation, InviteOutcome, Member, MemberChange, Org, OrgDeletion, OrgProfile,
     OrgStore,
@@ -390,7 +397,7 @@ pub enum AdminChange {
 
 /// Control-plane storage: settings, accounts, repositories, revisions, refs and audit.
 #[async_trait]
-pub trait MetadataStore: OrgStore + TeamStore {
+pub trait MetadataStore: OrgStore + TeamStore + MaintenanceStore {
     /// Apply every pending schema migration. Safe to call repeatedly.
     async fn migrate(&self) -> Result<()>;
     /// Read an instance setting.

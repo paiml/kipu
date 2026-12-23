@@ -422,4 +422,5 @@ pub(crate) fn routes() -> Router<Shared> {
         .route("/api/v1/invitations", get(my_invitations))
         .route("/api/v1/invitations/{org}/accept", post(accept_invitation))
         .merge(mock_teams::routes())
+        .merge(crate::mock_jobs::routes())
 }

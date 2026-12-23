@@ -43,8 +43,13 @@ mod chrome;
 mod commit;
 mod commit_changes;
 mod explore;
+mod fsck;
+mod gc;
 mod history;
+mod job_pages;
+mod jobs_api;
 mod lifecycle;
+mod maintenance;
 mod model_pages;
 mod models;
 mod org_fields;
@@ -79,6 +84,16 @@ mod browser_tests;
 mod card_tests;
 #[cfg(test)]
 mod e2e_tests;
+#[cfg(test)]
+mod fsck_tests;
+#[cfg(test)]
+mod gc_fault_tests;
+#[cfg(test)]
+mod gc_tests;
+#[cfg(test)]
+mod job_pages_tests;
+#[cfg(test)]
+mod jobs_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]

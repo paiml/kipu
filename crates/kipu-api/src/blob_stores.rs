@@ -33,8 +33,16 @@ impl BlobStores {
     /// that is down is reported when a request uses it. Credentials are read here, at startup.
     pub fn open(config: &Config) -> Result<Self, ServeError> {
         let mut stores = BTreeMap::new();
+        let mut places: BTreeMap<String, &str> = BTreeMap::new();
         for (name, kind) in &config.storage {
             stores.insert(name.clone(), open_one(name, kind)?);
+            if let Some(first) = places.insert(place_of(kind), name) {
+                return Err(ConfigError::SharedStorage {
+                    first: first.to_owned(),
+                    second: name.clone(),
+                }
+                .into());
+            }
         }
         Ok(Self { stores })
     }
@@ -55,6 +63,32 @@ impl BlobStores {
         self.stores
             .iter()
             .map(|(name, store)| (name.as_str(), store))
+    }
+
+    /// The same registry with the backend `name` replaced by `store`, for tests that need to
+    /// watch or fail one backend.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn with_store(mut self, name: &str, store: Arc<dyn BlobStore>) -> Self {
+        self.stores.insert(name.to_owned(), store);
+        self
+    }
+}
+
+/// Where a backend keeps its files. Two sections with the same place would each take the files of
+/// the other for garbage. A local directory exists by now, so links to it are followed.
+fn place_of(kind: &StorageKind) -> String {
+    match kind {
+        StorageKind::Local { root } => {
+            let real = root.canonicalize().unwrap_or_else(|_| root.clone());
+            format!("local {}", real.display())
+        }
+        StorageKind::S3(s3) => format!(
+            "s3 {} {} {}",
+            s3.endpoint.trim_end_matches('/').to_ascii_lowercase(),
+            s3.bucket,
+            s3.prefix.trim_matches('/')
+        ),
     }
 }
 
@@ -175,5 +209,26 @@ mod tests {
         let err = BlobStores::open(&config).unwrap_err().to_string();
         assert!(err.starts_with("storage.archive: "), "{err}");
         assert!(err.contains(&format!("env:{name}")), "{err}");
+    }
+
+    #[test]
+    fn two_sections_in_one_place_are_refused_also_through_a_link() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = dir.path().join("blobs");
+        fs::create_dir(&root).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&root, &link).unwrap();
+        let mut config = Config::defaults(dir.path().join("data"));
+        let local = |root: &std::path::Path| StorageKind::Local {
+            root: root.to_path_buf(),
+        };
+        config.storage.insert("default".to_owned(), local(&root));
+        config.storage.insert("archive".to_owned(), local(&link));
+        let err = BlobStores::open(&config).unwrap_err().to_string();
+        assert!(err.contains("storage.archive and storage.default"), "{err}");
+        config
+            .storage
+            .insert("archive".to_owned(), local(&dir.path().join("other")));
+        assert!(BlobStores::open(&config).is_ok());
     }
 }

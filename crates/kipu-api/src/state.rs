@@ -53,6 +53,7 @@ impl AppState {
         let blobs = Arc::new(BlobStores::open(&config)?);
         let token = startup_setup(meta.as_ref(), &config).await?;
         sweep_sessions(meta.as_ref()).await;
+        end_interrupted_jobs(meta.as_ref()).await;
         Ok(Self {
             data_dir: config.data_dir.clone(),
             config: Arc::new(config),
@@ -242,6 +243,15 @@ fn log_token(prepared: &PreparedToken, data_dir: &Path) {
             path = %path.display(),
             "first-run setup is pending; reusing the existing setup token file"
         ),
+    }
+}
+
+/// Mark the jobs that were running when the server stopped. One that stays marked as running would
+/// keep every later job from starting, so a failure is logged as an error.
+async fn end_interrupted_jobs(meta: &dyn MetadataStore) {
+    let now = kipu_core::timestamp::now_rfc3339();
+    if let Err(err) = meta.interrupt_jobs(&now).await {
+        tracing::error!(error = %err, "could not end the jobs that a restart interrupted");
     }
 }
 

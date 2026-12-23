@@ -9,6 +9,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use kipu_api::operator::MAX_TOKEN_DAYS;
 use tracing_subscriber::EnvFilter;
 
+use crate::cli_jobs::{FsckArgs, GcArgs};
 use crate::cli_lifecycle::{ModelLifecycle, PurgeArgs, TagCommand};
 use crate::cli_orgs::{AccessCommand, OrgCommand, TeamCommand};
 use crate::remote::{self, RepoRef, Target, DEFAULT_BRANCH};
@@ -76,6 +77,10 @@ pub(crate) enum Command {
     Remote(RemoteCommand),
     /// Exercise a running server end to end and stop at the first failing step.
     Smoke(SmokeArgs),
+    /// Find files and revisions that nothing uses. With --confirm, remove those that are due.
+    Gc(GcArgs),
+    /// Check the stored files against the database.
+    Fsck(FsckArgs),
 }
 
 /// Administration commands.
@@ -296,6 +301,8 @@ pub(crate) async fn run() -> Result<()> {
         }
         Command::Remote(remote_command) => crate::commands::remote(&global, remote_command).await,
         Command::Smoke(args) => crate::commands::smoke(&global, args).await,
+        Command::Gc(args) => crate::commands_jobs::gc(&global, args).await,
+        Command::Fsck(args) => crate::commands_jobs::fsck(&global, args).await,
     }
 }
 

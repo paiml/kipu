@@ -36,7 +36,9 @@ pub async fn run_conformance<S: MetadataStore + 'static>(store: Arc<S>) -> Resul
     crate::conformance_locations::run(store.as_ref()).await?;
     crate::conformance_admin::run(store.as_ref()).await?;
     crate::conformance_orgs::run(store.as_ref()).await?;
-    crate::conformance_teams::run(store.as_ref()).await
+    crate::conformance_teams::run(store.as_ref()).await?;
+    crate::conformance_jobs::run(store.as_ref()).await?;
+    crate::conformance_gc::run(store.as_ref()).await
 }
 
 /// Settings, accounts, repositories, blobs, commits, contention and audit.

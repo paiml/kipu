@@ -43,6 +43,28 @@ pub struct Config {
     pub bootstrap: Option<BootstrapConfig>,
     /// Size and retention limits.
     pub limits: Limits,
+    /// Garbage collection.
+    pub gc: GcConfig,
+}
+
+/// The `[gc]` table: when garbage collection may remove what is unused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct GcConfig {
+    /// Days something must have been unused before it is removed.
+    pub grace_days: i64,
+    /// Whether the daily run removes what is due. Otherwise it only looks, and an administrator
+    /// starts the runs that remove.
+    pub automatic: bool,
+}
+
+impl Default for GcConfig {
+    fn default() -> Self {
+        Self {
+            grace_days: 7,
+            automatic: false,
+        }
+    }
 }
 
 /// The `[limits]` table: View-only text size, soft-delete retention and purge behavior.
@@ -153,6 +175,17 @@ pub enum ConfigError {
     /// `limits.soft_delete_days` is negative.
     #[error("limits.soft_delete_days must not be negative")]
     NegativeRetention,
+    /// Two storage sections keep their files in the same place.
+    #[error("storage.{first} and storage.{second} use the same location; give each its own")]
+    SharedStorage {
+        /// The section that comes first by name.
+        first: String,
+        /// The other one.
+        second: String,
+    },
+    /// `gc.grace_days` is below zero.
+    #[error("gc.grace_days must be 0 or more")]
+    NegativeGrace,
 }
 
 impl Config {
@@ -168,6 +201,7 @@ impl Config {
             storage: default_storage(&data_dir),
             bootstrap: None,
             limits: Limits::default(),
+            gc: GcConfig::default(),
             data_dir,
         }
     }
@@ -252,6 +286,7 @@ struct RawConfig {
     storage: BTreeMap<String, RawStorage>,
     bootstrap: Option<RawBootstrap>,
     limits: Limits,
+    gc: GcConfig,
 }
 
 /// Raw `[server]` table.
@@ -299,6 +334,7 @@ impl RawConfig {
         let storage = resolve_storage(self.storage, &data_dir)?;
         let bootstrap = resolve_bootstrap(self.bootstrap)?;
         let limits = resolve_limits(self.limits)?;
+        let gc = resolve_gc(self.gc)?;
         Ok(Config {
             data_dir,
             server: ServerConfig { listen, base_url },
@@ -306,6 +342,7 @@ impl RawConfig {
             storage,
             bootstrap,
             limits,
+            gc,
         })
     }
 }
@@ -316,6 +353,14 @@ fn resolve_limits(limits: Limits) -> Result<Limits, ConfigError> {
         return Err(ConfigError::NegativeRetention);
     }
     Ok(limits)
+}
+
+/// Check the `[gc]` values that have a sign.
+fn resolve_gc(gc: GcConfig) -> Result<GcConfig, ConfigError> {
+    if gc.grace_days < 0 {
+        return Err(ConfigError::NegativeGrace);
+    }
+    Ok(gc)
 }
 
 /// Parse `server.listen`, defaulting to loopback.
@@ -735,5 +780,16 @@ mod tests {
         assert_eq!(normalize_base_url("example.org"), None);
         assert_eq!(normalize_base_url("http://"), None);
         assert_eq!(normalize_base_url("https://exa mple.org"), None);
+    }
+
+    #[test]
+    fn garbage_collection_defaults_are_safe_and_negative_grace_is_refused() {
+        let config = parse("").unwrap();
+        assert_eq!((config.gc.grace_days, config.gc.automatic), (7, false));
+        let text = "[gc]\ngrace_days = 0\nautomatic = true\n";
+        let config = parse(text).unwrap();
+        assert_eq!((config.gc.grace_days, config.gc.automatic), (0, true));
+        assert!(parse("[gc]\ngrace_days = -1\n").is_err());
+        assert!(parse("[gc]\ngrace = 1\n").is_err());
     }
 }
