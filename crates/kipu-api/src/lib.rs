@@ -27,6 +27,8 @@ pub mod tokens;
 pub mod validate;
 pub mod wizard;
 
+mod access_api;
+mod access_pages;
 mod api_csrf;
 mod api_json;
 mod browse;
@@ -41,17 +43,24 @@ mod history;
 mod lifecycle;
 mod model_pages;
 mod models;
+mod org_invites;
+mod org_pages;
+mod orgs;
 mod protocol;
 mod purge;
 mod refs;
 mod repo_auth;
 mod settings_pages;
 mod staging;
+mod team_pages;
+mod teams;
 mod transfer;
 mod transfer_complete;
 mod upload_pages;
 mod view_only;
 
+#[cfg(test)]
+mod access_tests;
 #[cfg(test)]
 mod admin_tests;
 #[cfg(test)]
@@ -65,6 +74,12 @@ mod lifecycle_tests;
 #[cfg(test)]
 mod operator_tests;
 #[cfg(test)]
+mod org_matrix_tests;
+#[cfg(test)]
+mod org_pages_tests;
+#[cfg(test)]
+mod orgs_tests;
+#[cfg(test)]
 mod purge_tests;
 #[cfg(test)]
 mod refs_tests;
@@ -72,6 +87,8 @@ mod refs_tests;
 mod settings_pages_tests;
 #[cfg(test)]
 mod settings_tests;
+#[cfg(test)]
+mod teams_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -61,6 +61,13 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::refs::routes())
         .merge(crate::lifecycle::routes())
         .merge(crate::purge::routes())
+        .merge(crate::orgs::routes())
+        .merge(crate::org_invites::routes())
+        .merge(crate::org_pages::routes())
+        .merge(crate::teams::routes())
+        .merge(crate::team_pages::routes())
+        .merge(crate::access_api::routes())
+        .merge(crate::access_pages::routes())
         .fallback(fallback)
         .layer(from_fn_with_state(
             state.clone(),

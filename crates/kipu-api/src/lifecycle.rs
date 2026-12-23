@@ -13,7 +13,7 @@ use axum::{Extension, Json, Router};
 use kipu_core::access::Action;
 use kipu_core::timestamp;
 use kipu_core::wire::{DeletedModels, LifecycleResponse, ModelSummary, UpdateModelRequest};
-use kipu_core::Visibility;
+use kipu_core::{RepoRole, Visibility};
 use kipu_meta::{Repo, RepoState};
 use serde_json::json;
 
@@ -21,7 +21,9 @@ use crate::api_json::ApiJson;
 use crate::auth::{Auth, Principal};
 use crate::models::{api_principal, parse_visibility, summary_of};
 use crate::problem::ProblemKind;
-use crate::repo_auth::{api_problem, authorize, record_audit, store_failed, token_permits};
+use crate::repo_auth::{
+    api_problem, authorize, record_audit, role_on, store_failed, token_permits,
+};
 use crate::session::plus_seconds;
 use crate::state::AppState;
 
@@ -176,9 +178,9 @@ pub(crate) async fn soft_delete(
     Ok(deleted_view(state, &repo, &now))
 }
 
-/// Whether `principal` owns `namespace` or administers the instance.
-fn may_manage_deleted(principal: &Principal, namespace: &str) -> bool {
-    principal.account.instance_admin || principal.account.handle == namespace
+/// Whether `principal` administers `repo` or the instance.
+fn may_manage_deleted(principal: &Principal, repo: &Repo) -> bool {
+    principal.account.instance_admin || role_on(principal, repo) == Some(RepoRole::Admin)
 }
 
 /// The soft-deleted repository `namespace/name` when the caller may restore it now. Every other
@@ -196,7 +198,7 @@ async fn restorable_repo(
         .map_err(|err| store_failed(state, "repository lookup", &err))?;
     let repo = found
         .filter(|repo| repo.state == RepoState::SoftDeleted)
-        .filter(|repo| may_manage_deleted(principal, &repo.namespace))
+        .filter(|repo| may_manage_deleted(principal, repo))
         .ok_or_else(|| not_found(state))?;
     let in_time = repo
         .deleted_at
@@ -264,7 +266,7 @@ pub(crate) async fn list_deleted(state: &AppState, auth: &Auth) -> Result<Delete
         .map_err(|err| store_failed(state, "listing deleted repositories", &err))?;
     let models = repos
         .iter()
-        .filter(|repo| may_manage_deleted(&principal, &repo.namespace))
+        .filter(|repo| may_manage_deleted(&principal, repo))
         .filter(|repo| token_permits(&principal, &repo.namespace, Action::ViewCard).is_ok())
         .filter_map(|repo| Some(deleted_view(state, repo, repo.deleted_at.as_deref()?)))
         .collect();

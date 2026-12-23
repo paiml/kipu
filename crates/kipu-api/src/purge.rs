@@ -19,7 +19,9 @@ use crate::auth::{Auth, Principal};
 use crate::history::{self, HistoryError};
 use crate::models::api_principal;
 use crate::problem::ProblemKind;
-use crate::repo_auth::{api_problem, authorize, record_audit, store_failed, Refusal};
+use crate::repo_auth::{
+    api_problem, authorize, owns_namespace, record_audit, store_failed, Refusal,
+};
 use crate::state::AppState;
 
 /// Longest reason, in characters, after trimming.
@@ -198,7 +200,7 @@ async fn blob_size(state: &AppState, repo: &Repo, digest: Digest) -> u64 {
 }
 
 /// The preview of a purge: the blob, its size and which repositories hold it. The caller sees
-/// only the repositories in their own namespace, unless they administer the instance.
+/// only the repositories in a namespace they own, unless they administer the instance.
 async fn describe(
     state: &AppState,
     principal: &Principal,
@@ -210,7 +212,7 @@ async fn describe(
         .await
         .map_err(|err| store_failed(state, "listing blob holders", &err))?;
     let sees =
-        |namespace: &str| principal.account.instance_admin || principal.account.handle == namespace;
+        |namespace: &str| principal.account.instance_admin || owns_namespace(principal, namespace);
     let (shown, hidden): (Vec<_>, Vec<_>) = holders.into_iter().partition(|(ns, _)| sees(ns));
     Ok(PurgeResponse {
         blake3: target.digest,

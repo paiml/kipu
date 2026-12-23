@@ -7,12 +7,18 @@
 pub mod conformance;
 mod conformance_admin;
 mod conformance_lifecycle;
+mod conformance_orgs;
+mod conformance_teams;
 mod conformance_transfer;
 mod lifecycle;
+mod orgs;
 pub mod sqlite;
 mod sqlite_admin;
 mod sqlite_lifecycle;
+mod sqlite_orgs;
+mod sqlite_teams;
 mod sqlite_transfer;
+mod teams;
 mod transfer;
 mod validate;
 
@@ -22,7 +28,12 @@ use async_trait::async_trait;
 use kipu_core::{CoreError, Digest, EntityId, Visibility};
 
 pub use lifecycle::Tombstone;
+pub use orgs::{
+    FieldVisibility, Invitation, InviteOutcome, Member, MemberChange, Org, OrgDeletion, OrgProfile,
+    OrgStore,
+};
 pub use sqlite::SqliteStore;
+pub use teams::{AccountGrants, RepoGrant, Subject, Team, TeamStore};
 pub use transfer::{NewUpload, RefRecord, RevisionRecord, Upload, UploadState};
 
 /// Setting key that records whether the setup wizard has finished.
@@ -364,7 +375,7 @@ pub enum AdminChange {
 
 /// Control-plane storage: settings, accounts, repositories, revisions, refs and audit.
 #[async_trait]
-pub trait MetadataStore: Send + Sync {
+pub trait MetadataStore: OrgStore + TeamStore {
     /// Apply every pending schema migration. Safe to call repeatedly.
     async fn migrate(&self) -> Result<()>;
     /// Read an instance setting.

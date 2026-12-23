@@ -14,7 +14,7 @@ use axum::http::{header, HeaderMap, HeaderValue};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use kipu_core::{timestamp, Digest, EntityId, IdKind};
-use kipu_meta::{Account, AccountState, MetaError, Token};
+use kipu_meta::{Account, AccountGrants, AccountState, MetaError, Token};
 use kipu_web::layout::Viewer;
 
 use crate::http::{accepts_html, respond_problem, see_other_with_cookies, wants_json};
@@ -41,6 +41,8 @@ pub struct Principal {
     pub account: Account,
     /// How the account authenticated.
     pub credential: Credential,
+    /// Its roles in organizations and on repositories, read once when the request arrived.
+    pub grants: AccountGrants,
 }
 
 impl Principal {
@@ -169,9 +171,15 @@ async fn bearer_auth(state: &AppState, now: &str, value: &HeaderValue) -> Result
         .await
         .map_err(Failure::Store)?
         .ok_or(Failure::TokenRefused)?;
+    let grants = state
+        .meta
+        .account_grants(account.id)
+        .await
+        .map_err(Failure::Store)?;
     record_use(state, &stored, now).await;
     Ok(Auth(Some(Principal {
         account,
+        grants,
         credential: Credential::Token {
             scopes: stored.scopes,
             namespaces: stored.namespaces,
@@ -241,9 +249,14 @@ async fn session_auth(state: &AppState, now: &str, headers: &HeaderMap) -> Resul
         .get_account(stored.account_id)
         .await?
         .filter(is_active);
-    Ok(Auth(account.map(|account| Principal {
+    let Some(account) = account else {
+        return Ok(Auth(None));
+    };
+    let grants = state.meta.account_grants(account.id).await?;
+    Ok(Auth(Some(Principal {
         account,
         credential: Credential::Session,
+        grants,
     })))
 }
 
@@ -347,6 +360,7 @@ mod tests {
                 scopes: scopes.iter().map(|s| (*s).to_owned()).collect(),
                 namespaces: Vec::new(),
             },
+            grants: AccountGrants::default(),
         }
     }
 

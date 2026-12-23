@@ -12,10 +12,14 @@ pub mod design;
 pub mod icons;
 pub mod layout;
 pub mod markdown;
+pub mod model_access;
 mod model_chrome;
 pub mod model_settings;
 pub mod models;
+pub mod org_settings;
+pub mod orgs;
 pub mod pages;
+pub mod teams;
 pub mod upload_page;
 
 pub use maud::Markup;

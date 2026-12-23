@@ -33,7 +33,9 @@ pub async fn run_conformance<S: MetadataStore + 'static>(store: Arc<S>) -> Resul
     token_checks(store.as_ref()).await?;
     crate::conformance_transfer::run(store.as_ref()).await?;
     crate::conformance_lifecycle::run(store.as_ref()).await?;
-    crate::conformance_admin::run(store.as_ref()).await
+    crate::conformance_admin::run(store.as_ref()).await?;
+    crate::conformance_orgs::run(store.as_ref()).await?;
+    crate::conformance_teams::run(store.as_ref()).await
 }
 
 /// Settings, accounts, repositories, blobs, commits, contention and audit.

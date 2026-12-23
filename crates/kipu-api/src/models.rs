@@ -8,16 +8,19 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Extension, Json, Router};
 use kipu_core::access::Action;
+use kipu_core::org_access::{role_allows, OrgAction};
 use kipu_core::wire::{CreateModelRequest, ModelList, ModelSummary, RefInfo, RefsResponse, WhoAmI};
-use kipu_core::{names, Digest, Visibility};
-use kipu_meta::{MetaError, NewRepo, Repo};
+use kipu_core::{names, Digest, RepoRole, Visibility};
+use kipu_meta::{MetaError, NewRepo, Repo, Subject};
 use serde::Deserialize;
 
 use crate::api_json::ApiJson;
 use crate::auth::{Auth, Principal};
 use crate::config::DEFAULT_STORAGE;
 use crate::problem::{Problem, ProblemKind};
-use crate::repo_auth::{actor_of, api_problem, authorize, grant_of, token_permits, Refusal};
+use crate::repo_auth::{
+    actor_of, api_problem, authorize, grant_of, owns_namespace, token_permits, Refusal,
+};
 use crate::settings::audit;
 use crate::state::AppState;
 
@@ -86,28 +89,87 @@ pub(crate) async fn create_repo_for(
             field: "name",
             message: err.to_string(),
         })?;
-    check_may_create(principal, &namespace)?;
+    check_may_create(state, principal, &namespace).await?;
     names::validate_repo_name(name).map_err(|err| CreateFailure::Invalid {
         field: "name",
         message: err.to_string(),
     })?;
     let visibility = parse_visibility(visibility)?;
     let repo = insert_repo(state, &namespace, name, visibility).await?;
+    grant_to_creator(state, principal, &repo).await?;
     record_creation(state, principal, &repo).await;
     Ok(repo)
 }
 
-/// Owners create in their own namespace, instance administrators anywhere that exists. An API
-/// token also needs the write scope and its namespace restriction.
-fn check_may_create(principal: &Principal, namespace: &str) -> Result<(), CreateFailure> {
+/// People create in their own namespace and in organizations whose policy lets their role create;
+/// instance administrators anywhere that exists. An API token also needs the write scope and its
+/// namespace restriction.
+async fn check_may_create(
+    state: &AppState,
+    principal: &Principal,
+    namespace: &str,
+) -> Result<(), CreateFailure> {
     token_permits(principal, namespace, Action::Push).map_err(CreateFailure::Forbidden)?;
-    if principal.account.handle == namespace || principal.account.instance_admin {
+    if principal.account.handle == namespace
+        || principal.account.instance_admin
+        || org_lets_create(state, principal, namespace).await?
+    {
         return Ok(());
     }
     Err(CreateFailure::Forbidden(Refusal {
         kind: ProblemKind::Forbidden,
-        detail: "You can only create models in your own namespace.",
+        detail:
+            "You can only create models in your own namespace, or in an organization that lets \
+                 you.",
     }))
+}
+
+/// Whether `namespace` is an organization in which the caller's role may create repositories.
+async fn org_lets_create(
+    state: &AppState,
+    principal: &Principal,
+    namespace: &str,
+) -> Result<bool, CreateFailure> {
+    let Some(role) = principal.grants.orgs.get(namespace) else {
+        return Ok(false);
+    };
+    let org = state.meta.get_org(namespace).await.map_err(|err| {
+        tracing::error!(error = %err, "organization lookup failed");
+        CreateFailure::Internal
+    })?;
+    Ok(org.is_some_and(|org| {
+        role_allows(
+            *role,
+            OrgAction::CreateRepo,
+            org.profile.allow_member_repo_create,
+        )
+    }))
+}
+
+/// Give whoever created a repository in an organization the `admin` role on it, unless they own
+/// the organization and administer it anyway.
+async fn grant_to_creator(
+    state: &AppState,
+    principal: &Principal,
+    repo: &Repo,
+) -> Result<(), CreateFailure> {
+    if owns_namespace(principal, &repo.namespace)
+        || !principal.grants.orgs.contains_key(&repo.namespace)
+    {
+        return Ok(());
+    }
+    let subject = Subject::Account(principal.account.id);
+    match state
+        .meta
+        .set_grant(repo.id, subject, RepoRole::Admin)
+        .await
+    {
+        Ok(_) => Ok(()),
+        Err(err) => {
+            tracing::error!(error = %err, "granting a new repository to its creator failed");
+            Err(CreateFailure::Internal)
+        }
+    }
 }
 
 async fn insert_repo(
