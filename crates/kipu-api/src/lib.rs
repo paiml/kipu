@@ -5,7 +5,9 @@
 
 pub mod admin;
 mod admin_roles;
+mod admin_storage;
 pub mod auth;
+pub mod blob_stores;
 pub mod config;
 pub mod csrf;
 pub mod error;
@@ -16,6 +18,7 @@ pub mod operator;
 pub mod password;
 pub mod problem;
 pub mod routes;
+pub mod s3_settings;
 pub mod security;
 pub mod server;
 pub mod session;
@@ -72,6 +75,8 @@ mod refs_tests;
 mod settings_pages_tests;
 #[cfg(test)]
 mod settings_tests;
+#[cfg(test)]
+mod storage_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

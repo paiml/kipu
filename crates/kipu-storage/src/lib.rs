@@ -7,6 +7,14 @@
 pub mod conformance;
 pub mod error;
 pub mod local;
+pub mod s3;
+
+#[cfg(test)]
+mod fake_s3;
+#[cfg(test)]
+mod s3_live;
+#[cfg(test)]
+mod s3_tests;
 
 use std::io;
 use std::ops::Range;
