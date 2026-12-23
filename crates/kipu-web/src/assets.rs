@@ -44,6 +44,11 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../assets/newsreader.woff2"),
     ),
     (
+        "card-editor.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../assets/card-editor.js"),
+    ),
+    (
         "uploader.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../assets/uploader.js"),
@@ -105,12 +110,13 @@ mod tests {
     use super::*;
 
     /// The embedded files that are text.
-    const TEXT_ASSETS: [&str; 10] = [
+    const TEXT_ASSETS: [&str; 11] = [
         "style.css",
         "theme.js",
         "landing.js",
         "void-dust.js",
         "search.js",
+        "card-editor.js",
         "logo.svg",
         "logo-dark.svg",
         "logo-animated.svg",

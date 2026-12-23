@@ -25,7 +25,7 @@ use crate::history::{self, HistoryError};
 use crate::http::{html_response, html_with_optional_cookie, respond_problem};
 use crate::models::{create_repo_for, default_head, CreateFailure};
 use crate::problem::ProblemKind;
-use crate::repo_auth::{actor_of, authorize, grant_of, Refusal};
+use crate::repo_auth::{actor_of, authorize, check_repo, grant_of, Refusal};
 use crate::settings::{browser_principal, BrowserPost};
 use crate::state::AppState;
 
@@ -74,6 +74,25 @@ pub(crate) struct RepoPage {
     pub(crate) headers: HeaderMap,
     pub(crate) repo: Repo,
     pub(crate) params: Vec<String>,
+}
+
+impl RepoPage {
+    /// Let only a signed-in person who may push continue. Others get the sign-in redirect or the
+    /// refusal page.
+    pub(crate) fn require_writer(&self) -> Result<(), Response> {
+        let path = self.uri.path();
+        let target = self.uri.path_and_query().map_or(path, |pq| pq.as_str());
+        require_signed_in(&self.auth, target, &self.headers, &self.state)?;
+        check_repo(&self.auth, &self.repo, Action::Push).map_err(|refusal| {
+            respond_problem(
+                &self.state,
+                path,
+                &self.headers,
+                refusal.kind,
+                refusal.detail,
+            )
+        })
+    }
 }
 
 impl FromRequestParts<AppState> for RepoPage {

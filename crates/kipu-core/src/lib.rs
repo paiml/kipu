@@ -15,6 +15,7 @@ pub mod role;
 pub mod timestamp;
 pub mod urls;
 pub mod wire;
+pub mod wire_card;
 pub mod wire_orgs;
 
 pub use digest::{Algorithm, Digest};
