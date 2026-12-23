@@ -90,3 +90,11 @@ too_many_lines = "warn"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Password hashing is slow by design, and many times slower without optimization. Nearly every API
+# test signs someone in, so the hashing crates are optimized in development and test builds too.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
