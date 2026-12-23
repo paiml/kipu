@@ -131,9 +131,11 @@ async fn work(
     }
 }
 
-/// Write the report, the end of the run and, when something was removed or damage was found, the
-/// audit event.
+/// Write the audit event, when something was removed or damage was found, and then the report and
+/// the end of the run. In this order a run that shows as ended always has its event, also when the
+/// server stops in between.
 async fn record_end(state: &AppState, info: &JobInfo, report: &JobReport) {
+    write_audit(state, info, report).await;
     let end = end_state(report);
     let text = json!(report).to_string();
     let now = timestamp::now_rfc3339();
@@ -142,7 +144,6 @@ async fn record_end(state: &AppState, info: &JobInfo, report: &JobReport) {
         Ok(false) => tracing::warn!(job = info.id, "the job was already ended"),
         Err(err) => tracing::error!(error = %err, job = info.id, "ending a job failed"),
     }
-    write_audit(state, info, report).await;
 }
 
 async fn write_audit(state: &AppState, info: &JobInfo, report: &JobReport) {
