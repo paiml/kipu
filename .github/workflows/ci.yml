@@ -76,7 +76,7 @@ jobs:
       - name: Install pinned pmat
         run: scripts/ci-tools.sh pinned pmat
       - name: make fmt-check lint satd complexity test
-        run: make fmt-check lint satd complexity test
+        run: scripts/ci-tools.sh memory-tmp make fmt-check lint satd complexity test
       - name: Stop the rest of the run
         if: failure()
         env:
@@ -104,7 +104,7 @@ jobs:
         run: |
           scripts/ci-tools.sh pinned pmat cargo-llvm-cov
       - name: make enforce
-        run: make enforce
+        run: scripts/ci-tools.sh memory-tmp make enforce
       - name: Stop the rest of the run
         if: failure()
         env:
