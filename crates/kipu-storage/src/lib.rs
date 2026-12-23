@@ -9,6 +9,9 @@ pub mod error;
 pub mod local;
 pub mod s3;
 
+mod s3_http;
+mod s3_upload;
+
 #[cfg(test)]
 mod fake_s3;
 #[cfg(test)]
@@ -27,6 +30,7 @@ use kipu_core::{Algorithm, Digest};
 
 pub use error::{Result, StorageError};
 pub use local::LocalStore;
+pub use s3::{S3Config, S3Store};
 
 /// A boxed, pinned stream of byte chunks.
 pub type ByteStream = Pin<Box<dyn Stream<Item = io::Result<Bytes>> + Send>>;
@@ -59,6 +63,10 @@ pub trait BlobStore: Send + Sync {
     async fn list(&self, prefix: &str) -> Result<Vec<Digest>>;
     /// Optional features this backend supports.
     fn capabilities(&self) -> Capabilities;
+    /// Whether the backend answers and lets this server read it.
+    async fn probe(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Reject any digest that is not a BLAKE3 blob key.

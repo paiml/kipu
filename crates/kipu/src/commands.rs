@@ -78,9 +78,11 @@ pub(crate) async fn remote(global: &GlobalArgs, command: RemoteCommand) -> Resul
     let client = connect(global)?;
     match command {
         RemoteCommand::Whoami => whoami(&client).await,
-        RemoteCommand::Model(ModelCommand::Create { repo, visibility }) => {
-            model_create(&client, &repo, visibility).await
-        }
+        RemoteCommand::Model(ModelCommand::Create {
+            repo,
+            visibility,
+            storage,
+        }) => model_create(&client, &repo, visibility, storage.as_deref()).await,
         RemoteCommand::Model(ModelCommand::Lifecycle(command)) => {
             lifecycle::model(&client, command).await
         }
@@ -132,10 +134,11 @@ async fn model_create(
     client: &Client,
     repo: &RepoRef,
     visibility: Option<VisibilityArg>,
+    storage: Option<&str>,
 ) -> Result<()> {
     let keyword = visibility.map(VisibilityArg::as_str);
     let model = client
-        .create_model(&repo.namespace, &repo.name, keyword)
+        .create_model_with_storage(&repo.namespace, &repo.name, keyword, storage)
         .await
         .map_err(remote_error)?;
     let line = output::model_line(&model.namespace, &model.name, &model.visibility);

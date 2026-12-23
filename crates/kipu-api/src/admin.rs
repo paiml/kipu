@@ -52,11 +52,12 @@ pub fn routes() -> Router<AppState> {
         .route("/admin/users", get(users).post(add_user))
         .route("/admin/users/{handle}/admin", post(change_role))
         .route("/admin/audit", get(audit_log))
+        .route("/admin/storage", get(crate::admin_storage::storage))
         .layer(from_fn(no_store))
 }
 
 /// The signed-in administrator behind a request. Anyone else is answered here.
-fn admin_principal(
+pub(crate) fn admin_principal(
     state: &AppState,
     auth: &Auth,
     uri: &Uri,

@@ -132,6 +132,22 @@ fn model_create_accepts_view_only_too() {
 }
 
 #[test]
+fn model_create_takes_an_optional_storage_name() {
+    let RemoteCommand::Model(ModelCommand::Create { storage, .. }) =
+        remote(&["model", "create", "ada/bert", "--storage", "archive"])
+    else {
+        panic!("expected model create");
+    };
+    assert_eq!(storage.as_deref(), Some("archive"));
+    let RemoteCommand::Model(ModelCommand::Create { storage, .. }) =
+        remote(&["model", "create", "ada/bert"])
+    else {
+        panic!("expected model create");
+    };
+    assert_eq!(storage, None);
+}
+
+#[test]
 fn model_lifecycle_commands_parse_and_need_a_repository() {
     assert!(matches!(
         lifecycle(&["model", "rm", "ada/bert"]),

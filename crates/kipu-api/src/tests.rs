@@ -62,7 +62,7 @@ pub(crate) async fn fixture_with_base_url(base_url: &str) -> Fixture {
 }
 
 /// A fresh instance on a new data directory, after `adjust` has changed its configuration.
-async fn fixture_with_config(adjust: impl FnOnce(&mut Config)) -> Fixture {
+pub(crate) async fn fixture_with_config(adjust: impl FnOnce(&mut Config)) -> Fixture {
     let dir = TempDir::new().unwrap();
     let mut config = Config::defaults(dir.path().join("data"));
     adjust(&mut config);

@@ -64,7 +64,7 @@ async fn build(
     let message = checked_message(body.message.as_deref())?;
     let mut tree = head_tree(state, repo, body.expected_head).await?;
     for change in &body.changes {
-        apply(state, change, &mut tree).await?;
+        apply(state, repo, change, &mut tree).await?;
     }
     Ok(Manifest {
         format: 1,
@@ -111,6 +111,7 @@ async fn head_tree(
 
 async fn apply(
     state: &AppState,
+    repo: &Repo,
     change: &Change,
     tree: &mut BTreeMap<String, Entry>,
 ) -> Result<(), Reject> {
@@ -123,16 +124,16 @@ async fn apply(
             ))
         }),
         ChangeOp::Put => {
-            let entry = put_entry(state, change).await?;
+            let entry = put_entry(state, repo, change).await?;
             tree.insert(change.path.clone(), entry);
             Ok(())
         }
     }
 }
 
-/// The manifest entry for a `put`: the blob must be stored, and its recorded SHA-256 and size
-/// are used, never anything the client says about them.
-async fn put_entry(state: &AppState, change: &Change) -> Result<Entry, Reject> {
+/// The manifest entry for a `put`: the blob must be stored on the repository's backend, and its
+/// recorded SHA-256 and size are used, never anything the client says about them.
+async fn put_entry(state: &AppState, repo: &Repo, change: &Change) -> Result<Entry, Reject> {
     let hex = change
         .blake3
         .as_deref()
@@ -141,7 +142,7 @@ async fn put_entry(state: &AppState, change: &Change) -> Result<Entry, Reject> {
         .map_err(|_| invalid(format!("{}: blake3 is not a digest.", change.path)))?;
     let blob = state
         .meta
-        .get_blob(blake3)
+        .blob_on(blake3, &repo.storage_backend)
         .await
         .map_err(|_| Reject::new(ProblemKind::Internal, "The blob could not be looked up."))?
         .ok_or_else(|| {

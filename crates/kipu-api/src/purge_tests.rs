@@ -7,6 +7,7 @@ use kipu_core::wire::{FileDecl, PreuploadRequest, PurgeResponse, TreeResponse};
 use kipu_core::Digest;
 use serde_json::{json, Value};
 
+use crate::config::DEFAULT_STORAGE;
 use crate::lifecycle_tests::{
     audit_count, commit_files, fetch, is_problem, push, req, users, users_with, Users,
 };
@@ -75,7 +76,12 @@ async fn a_confirmed_purge_answers_410_whole_ranged_and_conditional() {
     let stone = u.fx.state.meta.tombstone(blob).await.unwrap().unwrap();
     assert_eq!(stone.reason, "court order");
     assert!(stone.refuse_reupload);
-    assert!(u.fx.state.blobs.head(&blob).await.unwrap().is_none());
+    let default =
+        u.fx.state
+            .blobs
+            .get(DEFAULT_STORAGE)
+            .expect("default backend");
+    assert!(default.head(&blob).await.unwrap().is_none());
 }
 
 #[tokio::test]

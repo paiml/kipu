@@ -221,6 +221,27 @@ async fn describe(
     })
 }
 
+/// Delete the bytes from every backend that holds them. A backend that the configuration does not
+/// name, or a delete that fails, stops the purge before anything is marked.
+async fn delete_everywhere(state: &AppState, digest: Digest) -> Result<(), Response> {
+    let backends = state
+        .meta
+        .blob_backends(digest)
+        .await
+        .map_err(|err| store_failed(state, "listing blob locations", &err))?;
+    for name in backends {
+        let Some(store) = state.blobs.get(&name) else {
+            tracing::error!(backend = %name, "purge needs a backend that the configuration does not define");
+            return Err(Refusal::internal().into_api(state));
+        };
+        store.delete(&digest).await.map_err(|err| {
+            tracing::error!(error = %err, backend = %name, "deleting purged bytes failed");
+            Refusal::internal().into_api(state)
+        })?;
+    }
+    Ok(())
+}
+
 /// Delete the bytes, tombstone the blob and audit it. A blob that was purged before stays as it
 /// is and is not audited again.
 async fn remove(
@@ -230,10 +251,7 @@ async fn remove(
     target: Target,
     reason: &str,
 ) -> Result<(), Response> {
-    state.blobs.delete(&target.digest).await.map_err(|err| {
-        tracing::error!(error = %err, "deleting purged bytes failed");
-        Refusal::internal().into_api(state)
-    })?;
+    delete_everywhere(state, target.digest).await?;
     let refuse = state.config.limits.refuse_purged_reupload;
     let now = timestamp::now_rfc3339();
     let removed = state

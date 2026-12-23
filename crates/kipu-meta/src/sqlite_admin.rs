@@ -104,7 +104,7 @@ async fn count_repos(pool: &SqlitePool, state: &str) -> Result<u64> {
 }
 
 /// A count or a sum from SQLite, which is never negative here.
-fn unsigned(value: i64) -> u64 {
+pub(crate) fn unsigned(value: i64) -> u64 {
     u64::try_from(value).unwrap_or_default()
 }
 

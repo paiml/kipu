@@ -16,12 +16,14 @@ use sqlx::{Connection, Row, Sqlite, SqliteConnection, SqlitePool};
 
 use crate::sqlite_admin;
 use crate::sqlite_lifecycle as lifecycle;
+use crate::sqlite_locations as locations;
 use crate::sqlite_transfer as transfer;
 use crate::validate::{fold_handle, require_algorithm, require_repo_name, validate_commit};
 use crate::{
-    Account, AccountState, AdminChange, AuditEvent, BlobRecord, CommitRequest, EntryRow, MetaError,
-    MetadataStore, NewAccount, NewRepo, NewSession, NewToken, NewUpload, RefRecord, Repo,
-    RepoState, Result, RevisionRecord, Session, SystemStats, Token, Tombstone, Upload, UploadState,
+    Account, AccountState, AdminChange, AuditEvent, BackendTotals, BlobRecord, CommitRequest,
+    EntryRow, MetaError, MetadataStore, NewAccount, NewRepo, NewSession, NewToken, NewUpload,
+    RefRecord, Repo, RepoState, Result, RevisionRecord, Session, SystemStats, Token, Tombstone,
+    Upload, UploadState,
 };
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -51,10 +53,6 @@ const INSERT_ACCOUNT: &str = "INSERT INTO accounts \
 const INSERT_REPO: &str = "INSERT INTO repos \
      (id, namespace, name, visibility, storage_backend, default_branch, state) \
      VALUES (?, ?, ?, ?, ?, ?, ?)";
-const INSERT_BLOB: &str = "INSERT INTO blobs (blake3, sha256, size, backend, state) \
-     VALUES (?, ?, ?, ?, 'present') ON CONFLICT (blake3) DO UPDATE SET state = 'present', purged_at = NULL, purge_reason = NULL \
-     WHERE blobs.state = 'purged'";
-const BLOB_STATE: &str = "SELECT size, backend FROM blobs WHERE blake3 = ? AND state = 'present'";
 const REPO_BACKEND: &str = "SELECT storage_backend FROM repos WHERE id = ?";
 const INSERT_REVISION: &str = "INSERT INTO revisions \
      (repo_id, id, manifest_bytes, author_id, created_at) VALUES (?, ?, ?, ?, ?) \
@@ -359,18 +357,19 @@ impl MetadataStore for SqliteStore {
     }
 
     async fn put_blob_record(&self, record: BlobRecord) -> Result<()> {
-        require_algorithm(&record.blake3, Algorithm::Blake3)?;
-        if let Some(sha256) = &record.sha256 {
-            require_algorithm(sha256, Algorithm::Sha256)?;
-        }
-        sqlx::query(INSERT_BLOB)
-            .bind(record.blake3.hex())
-            .bind(record.sha256.map(|d| d.hex()))
-            .bind(to_i64(record.size)?)
-            .bind(record.backend)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
+        locations::put_blob_record(&self.pool, record).await
+    }
+
+    async fn blob_on(&self, blake3: Digest, backend: &str) -> Result<Option<BlobRecord>> {
+        locations::blob_on(&self.pool, blake3, backend).await
+    }
+
+    async fn blob_backends(&self, blake3: Digest) -> Result<Vec<String>> {
+        locations::blob_backends(&self.pool, blake3).await
+    }
+
+    async fn backend_totals(&self) -> Result<Vec<BackendTotals>> {
+        locations::backend_totals(&self.pool).await
     }
 
     async fn blob_exists(&self, blake3: Digest) -> Result<bool> {
@@ -788,24 +787,19 @@ async fn repo_backend(conn: &mut SqliteConnection, req: &CommitRequest) -> Resul
     backend.ok_or(MetaError::NotFound)
 }
 
-/// Check that an entry's blob is stored on the repository's backend with the declared size.
+/// Check that an entry's blob is located on the repository's backend with the declared size.
 async fn check_blob(conn: &mut SqliteConnection, backend: &str, entry: &EntryRow) -> Result<()> {
-    let row: Option<(i64, String)> = sqlx::query_as(BLOB_STATE)
+    let size: Option<i64> = sqlx::query_scalar(locations::SIZE_ON)
         .bind(entry.blake3.hex())
+        .bind(backend)
         .fetch_optional(&mut *conn)
         .await?;
-    let (size, stored_backend) = row.ok_or_else(|| {
+    let size = size.ok_or_else(|| {
         MetaError::Invalid(format!(
-            "blob {} for {} is not stored",
+            "blob {} for {} is not stored on backend {backend}",
             entry.blake3, entry.path
         ))
     })?;
-    if stored_backend != backend {
-        return Err(MetaError::Invalid(format!(
-            "blob {} is on backend {stored_backend}, the repository uses {backend}",
-            entry.blake3
-        )));
-    }
     if size != to_i64(entry.size)? {
         return Err(MetaError::Invalid(format!(
             "size of {} does not match its blob",

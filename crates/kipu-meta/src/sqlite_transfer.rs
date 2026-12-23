@@ -286,11 +286,11 @@ fn upload_from_row(row: &SqliteRow) -> Result<Upload> {
     })
 }
 
-fn hex_digest(algorithm: Algorithm, hex: &str) -> Result<Digest> {
+pub(crate) fn hex_digest(algorithm: Algorithm, hex: &str) -> Result<Digest> {
     Digest::from_hex(algorithm, hex)
         .map_err(|_| MetaError::Invalid(format!("stored digest is malformed: {hex}")))
 }
 
-fn stored_size(size: i64) -> Result<u64> {
+pub(crate) fn stored_size(size: i64) -> Result<u64> {
     u64::try_from(size).map_err(|_| MetaError::Invalid(format!("stored size is negative: {size}")))
 }

@@ -28,6 +28,8 @@ pub struct SettingsForm<'a> {
     pub csrf: &'a str,
     /// Keyword of the current visibility.
     pub visibility: &'a str,
+    /// Name of the storage backend that holds the files. Shown read-only.
+    pub storage: &'a str,
     /// Days a deleted model can be restored.
     pub restore_days: i64,
     /// A confirmation line, such as "Visibility saved."
@@ -57,6 +59,7 @@ pub fn model_settings_page(
                 (banner(BannerKind::Critical, message))
             }
             (box_panel("Visibility", &visibility_form(header, form)))
+            (box_panel("Storage", &storage_field(form)))
             (danger_zone(header, form))
         },
     )
@@ -80,6 +83,20 @@ fn visibility_form(header: &ModelHeader<'_>, form: &SettingsForm<'_>) -> Markup 
             }))
             div class="form-actions" {
                 (submit_button(ButtonVariant::Primary, "Save visibility"))
+            }
+        }
+    }
+}
+
+/// The storage name as a read-only input. It is chosen at creation and cannot change afterwards.
+fn storage_field(form: &SettingsForm<'_>) -> Markup {
+    html! {
+        div class="field" {
+            label for="storage" { "Storage backend" }
+            input class="input" id="storage" type="text" value=(form.storage) readonly
+                aria-describedby="storage-hint";
+            p class="field-hint" id="storage-hint" {
+                "Read-only. The storage backend is chosen when the model is created."
             }
         }
     }

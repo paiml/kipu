@@ -17,6 +17,7 @@ use kipu_web::models::{self, new_model_page, CommitRow, FileRow, ModelHeader, Ne
 
 use crate::auth::{percent_encode, require_signed_in, Auth};
 use crate::browse::history_page;
+use crate::config::DEFAULT_STORAGE;
 use crate::csrf;
 use crate::history::{self, HistoryError};
 use crate::http::{html_response, html_with_optional_cookie, respond_problem};
@@ -123,10 +124,13 @@ async fn new_form(
     };
     let (csrf, set_cookie) = csrf::csrf_for_page(&headers);
     let viewer = principal.viewer(&csrf);
+    let storages: Vec<&str> = state.blobs.names().collect();
     let form = NewModelForm {
         namespace: &principal.account.handle,
         name: "",
         visibility: "private",
+        storages: &storages,
+        storage: DEFAULT_STORAGE,
         csrf: &csrf,
         name_error: None,
         form_error: None,
@@ -146,12 +150,14 @@ async fn new_submit(post: BrowserPost) -> Response {
     } = post;
     let name = fields.get("name").unwrap_or_default().trim().to_owned();
     let visibility = fields.get("visibility").unwrap_or("private").to_owned();
+    let storage = fields.get("storage").map(str::to_owned);
     let created = create_repo_for(
         &state,
         &principal,
         &principal.account.handle,
         &name,
         Some(&visibility),
+        storage.as_deref(),
     )
     .await;
     match created {
@@ -162,10 +168,13 @@ async fn new_submit(post: BrowserPost) -> Response {
         Err(failure) => {
             let (csrf, set_cookie) = csrf::csrf_for_page(&headers);
             let message = failure_message(&failure);
+            let storages: Vec<&str> = state.blobs.names().collect();
             let form = NewModelForm {
                 namespace: &principal.account.handle,
                 name: &name,
                 visibility: &visibility,
+                storages: &storages,
+                storage: storage.as_deref().unwrap_or(DEFAULT_STORAGE),
                 csrf: &csrf,
                 name_error: message.0,
                 form_error: message.1,
@@ -180,6 +189,10 @@ async fn new_submit(post: BrowserPost) -> Response {
 /// `(name field message, form message)` for a failed creation.
 fn failure_message(failure: &CreateFailure) -> (Option<&str>, Option<&str>) {
     match failure {
+        CreateFailure::Invalid {
+            field: "storage",
+            message,
+        } => (None, Some(message)),
         CreateFailure::Invalid { message, .. } => (Some(message), None),
         CreateFailure::Taken => (Some("You already have a model with that name."), None),
         CreateFailure::Forbidden(refusal) => (None, Some(refusal.detail)),

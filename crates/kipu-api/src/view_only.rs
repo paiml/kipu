@@ -68,24 +68,38 @@ pub(crate) async fn download_access(
 }
 
 /// Whether a View-only reader may fetch `entry`, one of the files `rows` of its revision.
-pub(crate) async fn may_read(state: &AppState, entry: &EntryRow, rows: &[EntryRow]) -> bool {
+pub(crate) async fn may_read(
+    state: &AppState,
+    repo: &Repo,
+    entry: &EntryRow,
+    rows: &[EntryRow],
+) -> bool {
     let limit = state.config.limits.view_only_text_bytes;
     if entry.size <= limit && has_extension(&entry.path, &TEXT_EXTENSIONS) {
         return true;
     }
     has_extension(&entry.path, &IMAGE_EXTENSIONS)
-        && readme_shows(state, &entry.path, rows, limit).await
+        && readme_shows(state, repo, &entry.path, rows, limit).await
 }
 
 /// Whether the README among `rows` references the image at `path` with a relative URL.
-async fn readme_shows(state: &AppState, path: &str, rows: &[EntryRow], limit: u64) -> bool {
+async fn readme_shows(
+    state: &AppState,
+    repo: &Repo,
+    path: &str,
+    rows: &[EntryRow],
+    limit: u64,
+) -> bool {
     let Some(readme) = rows
         .iter()
         .find(|row| row.path == README && row.size <= limit)
     else {
         return false;
     };
-    let Ok(stream) = state.blobs.get(&readme.blake3, None).await else {
+    let Ok(store) = state.blobs_of(repo) else {
+        return false;
+    };
+    let Ok(stream) = store.get(&readme.blake3, None).await else {
         return false;
     };
     let Ok(bytes) = kipu_storage::collect(stream).await else {
