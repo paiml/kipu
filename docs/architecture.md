@@ -67,7 +67,7 @@ Sign-ins, token and profile changes, visibility changes, deletions, purges and u
 
 ## Web interface
 
-Pages are rendered on the server and work without JavaScript. Small scripts add the theme toggle, copy buttons, the browser uploader, the landing-page particles and live search. All assets are served from the same origin under a strict Content Security Policy: no inline script or style, no remote fonts or images. Light and dark themes follow the system setting and can be switched by hand. The `/models` page lists the models the caller may see, newest first, with a sidebar of categories, libraries, licenses and owners.
+Pages are rendered on the server and work without JavaScript. Small scripts add the theme toggle, copy buttons, the browser uploader, the landing-page dust background and live search. All assets are served from the same origin under a strict Content Security Policy: no inline script or style, no remote fonts or images. Light and dark themes follow the system setting and can be switched by hand. The `/models` page lists the models the caller may see, newest first, with a sidebar of categories, libraries, licenses and owners.
 
 ## Security notes
 

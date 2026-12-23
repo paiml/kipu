@@ -32,7 +32,7 @@ enum Account<'a, 'v> {
 enum Frame<'a> {
     /// Header, a centered container and the footer.
     Standard,
-    /// Like `Standard`, with the particle field behind the whole page body and a hero above the
+    /// Like `Standard`, with the dust background behind the whole page and a hero above the
     /// container.
     Hero(&'a Markup),
 }
@@ -53,8 +53,8 @@ pub fn page_for(viewer: Option<&Viewer<'_>>, title: &str, body: Markup) -> Marku
     shell(title, account_of(viewer), &Frame::Standard, body)
 }
 
-/// Like [`page_for`], with `hero` across the full width under the header and the particle
-/// script loaded for it. The hero is decoration plus a heading and a search form.
+/// Like [`page_for`], with `hero` across the full width under the header, and the dust
+/// background fixed behind the page and started by a script. The hero is decoration plus a heading and a search form.
 #[must_use]
 pub fn page_with_hero(
     viewer: Option<&Viewer<'_>>,
@@ -91,11 +91,13 @@ fn shell(title: &str, account: Account<'_, '_>, frame: &Frame<'_>, body: Markup)
         html lang="en" {
             (head(title, matches!(frame, Frame::Hero(_))))
             body {
+                @if matches!(frame, Frame::Hero(_)) {
+                    canvas class="void-dust" data-void-dust aria-hidden="true" {}
+                }
                 a class="skip-link" href="#main" { "Skip to main content" }
                 (site_header(account))
                 main id="main" tabindex="-1" class=[matches!(frame, Frame::Hero(_)).then_some("has-hero")] {
                     @if let Frame::Hero(hero) = frame {
-                        canvas class="hero-canvas" data-particles aria-hidden="true" {}
                         (PreEscaped(hero.0.as_str()))
                     }
                     div class="container" { (PreEscaped(body.0)) }
@@ -146,9 +148,9 @@ fn account_menu(viewer: &Viewer<'_>) -> Markup {
     }
 }
 
-/// Document head: metadata, stylesheet, scripts and icons. The particle script is only loaded
+/// Document head: metadata, stylesheet, scripts and icons. The background script is only loaded
 /// for pages that have a hero; the live search script does nothing on pages without a search form.
-fn head(title: &str, particles: bool) -> Markup {
+fn head(title: &str, background: bool) -> Markup {
     html! {
         head {
             meta charset="utf-8";
@@ -158,8 +160,9 @@ fn head(title: &str, particles: bool) -> Markup {
             // Loaded synchronously so a stored theme applies before the first paint.
             script src="/static/theme.js" {}
             script src="/static/search.js" defer {}
-            @if particles {
-                script src="/static/particles.js" defer {}
+            @if background {
+                // A module is deferred by itself; it imports `void-dust.js` from the same folder.
+                script type="module" src="/static/landing.js" {}
             }
             link rel="icon" href="/static/favicon.svg" type="image/svg+xml";
             link rel="icon" href="/static/favicon.ico" sizes="any";
@@ -439,14 +442,20 @@ mod tests {
     }
 
     #[test]
-    fn a_hero_page_loads_the_particle_script_and_others_do_not() {
+    fn a_hero_page_has_the_dust_canvas_and_script_and_others_do_not() {
         let hero = html! { section class="hero" { "Welcome" } };
         let with = page_with_hero(None, "Home", &hero, html! { p { "Body" } }).into_string();
         assert_document_rules(&with);
-        assert!(with.contains(r#"<script src="/static/particles.js" defer></script>"#));
+        assert!(with.contains(r#"<script type="module" src="/static/landing.js"></script>"#));
+        assert!(with
+            .contains(r#"<canvas class="void-dust" data-void-dust aria-hidden="true"></canvas>"#));
+        assert!(
+            with.find("<canvas") < with.find("<header"),
+            "the canvas is a layer of the page, before everything else"
+        );
         assert!(with.find("Welcome") < with.find("Body"));
         let without = page_for(None, "Home", html! {}).into_string();
-        assert!(!without.contains("particles.js"));
+        assert!(!without.contains("landing.js") && !without.contains("<canvas"));
     }
 
     #[test]
@@ -455,7 +464,7 @@ mod tests {
         assert!(out.starts_with("<!DOCTYPE html>"));
         assert!(out.contains("<main id=\"main\""));
         assert!(!out.contains("<header") && !out.contains("<nav") && !out.contains("<footer"));
-        assert!(!out.contains("particles.js"));
+        assert!(!out.contains("landing.js") && !out.contains("<canvas"));
         assert_bare_document_rules(&out);
     }
 }

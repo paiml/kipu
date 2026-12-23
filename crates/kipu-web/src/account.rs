@@ -608,8 +608,8 @@ mod tests {
         assert!(out.contains("Log in</button>"));
         assert!(!out.contains("<header") && !out.contains("<nav"));
         assert!(
-            !out.contains("particles"),
-            "the log in page has no particle field"
+            !out.contains("void-dust"),
+            "the log in page has no dust background"
         );
     }
 

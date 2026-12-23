@@ -296,6 +296,26 @@ const PAIRS: &[Pair] = &[
         fg: ("--ink-muted", "#c9ccd6"),
         bg: Bg::Solid("--hero-mid", "#272a58"),
     },
+    Pair {
+        label: "light on-dust on the darkest light gray",
+        fg: ("--on-dust", "#1d1e26"),
+        bg: Bg::Solid("--dust-top", "#c4c4c4"),
+    },
+    Pair {
+        label: "light on-dust-muted on the darkest light gray",
+        fg: ("--on-dust-muted", "#494c59"),
+        bg: Bg::Solid("--dust-top", "#c4c4c4"),
+    },
+    Pair {
+        label: "dark on-dust on the lightest dark gray",
+        fg: ("--on-dust", "#ffffff"),
+        bg: Bg::Solid("--dust-top", "#3b3b3b"),
+    },
+    Pair {
+        label: "dark on-dust-muted on the lightest dark gray",
+        fg: ("--on-dust-muted", "#c9ccd6"),
+        bg: Bg::Solid("--dust-top", "#3b3b3b"),
+    },
 ];
 
 /// Parses `#rrggbb` into channels, or `None` for anything else.

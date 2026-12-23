@@ -202,9 +202,9 @@ async fn a_visitor_gets_the_landing_page_and_a_signed_in_person_is_sent_to_the_m
     let fx = ada_with_one_card().await;
     let (status, html) = page(&fx, "/").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(html.contains("data-particles") && html.contains("Latest models"));
+    assert!(html.contains("data-void-dust") && html.contains("Latest models"));
     assert!(html.contains("ada/m") && html.contains("<span class=\"topic\">ocr</span>"));
-    assert!(html.contains("/static/particles.js"));
+    assert!(html.contains("/static/landing.js"));
 
     let cookie = signed_in_cookie_for_ada(&fx).await;
     let response = send(&fx.app, get_with("/", Some(&cookie), Some(HTML))).await;

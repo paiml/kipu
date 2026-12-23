@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The two pages that list models: the landing page a visitor sees first, with a particle hero
+//! The two pages that list models: the landing page a visitor sees first, with a dust-background hero
 //! and the latest models, and the Models view with a sidebar of categories and other filters.
 
 use maud::{html, Markup};
@@ -44,8 +44,8 @@ pub struct CatalogView<'a> {
     pub models: Vec<ModelRow<'a>>,
 }
 
-/// The landing page: the search form and the latest models in two columns, over a particle
-/// field that fills the page down to the footer. Typing in the search form filters the list in
+/// The landing page: the search form and the latest models in two columns, over a dust
+/// background that fills the window behind the page. Typing in the search form filters the list in
 /// place (`search.js`); Enter does the same, and without script it opens the Models view.
 /// Shown at `/` to visitors who are not signed in.
 #[must_use]

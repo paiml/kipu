@@ -19,9 +19,14 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../assets/search.js"),
     ),
     (
-        "particles.js",
+        "landing.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../assets/particles.js"),
+        include_bytes!("../assets/landing.js"),
+    ),
+    (
+        "void-dust.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../assets/void-dust.js"),
     ),
     (
         "plex-sans.woff2",
@@ -114,7 +119,8 @@ mod tests {
         let expected = [
             "style.css",
             "theme.js",
-            "particles.js",
+            "landing.js",
+            "void-dust.js",
             "search.js",
             "logo.svg",
             "logo-dark.svg",
@@ -170,7 +176,8 @@ mod tests {
         for name in [
             "style.css",
             "theme.js",
-            "particles.js",
+            "landing.js",
+            "void-dust.js",
             "search.js",
             "logo.svg",
             "logo-dark.svg",
