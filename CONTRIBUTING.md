@@ -50,3 +50,4 @@ CI is built so that a change somewhere else does not fail your pull request:
 ## Language
 
 The interface, API messages, command-line output and documentation are written in English. There is no localization framework in v1.
+
