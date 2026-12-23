@@ -7,6 +7,7 @@ pub mod admin;
 mod admin_roles;
 mod admin_storage;
 pub mod auth;
+pub mod blob_locks;
 pub mod blob_stores;
 pub mod config;
 pub mod csrf;

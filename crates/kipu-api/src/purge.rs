@@ -16,6 +16,7 @@ use serde_json::json;
 
 use crate::api_json::ApiJson;
 use crate::auth::{Auth, Principal};
+use crate::blob_locks::BlobLock;
 use crate::history::{self, HistoryError};
 use crate::models::api_principal;
 use crate::problem::ProblemKind;
@@ -223,16 +224,35 @@ async fn describe(
     })
 }
 
-/// Delete the bytes from every backend that holds them. A backend that the configuration does not
-/// name, or a delete that fails, stops the purge before anything is marked.
-async fn delete_everywhere(state: &AppState, digest: Digest) -> Result<(), Response> {
-    let backends = state
+/// Take the lock of the blob on every backend that holds it. The backends are locked by name, so
+/// two purges of the same blob cannot wait for each other.
+async fn lock_everywhere(
+    state: &AppState,
+    digest: Digest,
+) -> Result<Vec<(String, BlobLock)>, Response> {
+    let mut backends = state
         .meta
         .blob_backends(digest)
         .await
         .map_err(|err| store_failed(state, "listing blob locations", &err))?;
+    backends.sort_unstable();
+    let mut locked = Vec::with_capacity(backends.len());
     for name in backends {
-        let Some(store) = state.blobs.get(&name) else {
+        let lock = state.blob_locks.lock(&name, digest).await;
+        locked.push((name, lock));
+    }
+    Ok(locked)
+}
+
+/// Delete the bytes from every locked backend. A backend that the configuration does not
+/// name, or a delete that fails, stops the purge before anything is marked.
+async fn delete_everywhere(
+    state: &AppState,
+    digest: Digest,
+    locked: &[(String, BlobLock)],
+) -> Result<(), Response> {
+    for (name, _) in locked {
+        let Some(store) = state.blobs.get(name) else {
             tracing::error!(backend = %name, "purge needs a backend that the configuration does not define");
             return Err(Refusal::internal().into_api(state));
         };
@@ -253,7 +273,8 @@ async fn remove(
     target: Target,
     reason: &str,
 ) -> Result<(), Response> {
-    delete_everywhere(state, target.digest).await?;
+    let locked = lock_everywhere(state, target.digest).await?;
+    delete_everywhere(state, target.digest, &locked).await?;
     let refuse = state.config.limits.refuse_purged_reupload;
     let now = timestamp::now_rfc3339();
     let removed = state

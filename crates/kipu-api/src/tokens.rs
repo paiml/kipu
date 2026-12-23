@@ -97,12 +97,12 @@ impl std::fmt::Debug for Fields {
     }
 }
 
-/// Read a settings form body of at most [`MAX_FORM_BYTES`] bytes.
-pub async fn read_form(body: Body) -> Result<Fields, FormError> {
-    let bytes = axum::body::to_bytes(body, MAX_FORM_BYTES)
+/// Read a form body of at most `limit` bytes.
+pub(crate) async fn read_form_up_to(body: Body, limit: usize) -> Result<Fields, FormError> {
+    let bytes = axum::body::to_bytes(body, limit)
         .await
         .map_err(|_| FormError::Unreadable)?;
-    parse_form(&bytes)
+    parse_pairs(&bytes)
 }
 
 /// Parse an `application/x-www-form-urlencoded` body. Pairs are split on `&`, names from values
@@ -112,6 +112,10 @@ pub fn parse_form(bytes: &[u8]) -> Result<Fields, FormError> {
     if bytes.len() > MAX_FORM_BYTES {
         return Err(FormError::Unreadable);
     }
+    parse_pairs(bytes)
+}
+
+fn parse_pairs(bytes: &[u8]) -> Result<Fields, FormError> {
     bytes
         .split(|byte| *byte == b'&')
         .filter(|pair| !pair.is_empty())

@@ -14,6 +14,7 @@ use kipu_meta::{MetadataStore, Repo, SqliteStore};
 use kipu_storage::BlobStore;
 use tokio::sync::{Mutex, MutexGuard};
 
+use crate::blob_locks::BlobLocks;
 use crate::blob_stores::BlobStores;
 use crate::config::Config;
 use crate::csrf::constant_eq;
@@ -29,6 +30,8 @@ pub struct AppState {
     pub meta: Arc<dyn MetadataStore>,
     /// The configured blob backends. Use [`AppState::blobs_of`] to reach a repository's backend.
     pub blobs: Arc<BlobStores>,
+    /// Held while the bytes and the row of one blob change together.
+    pub blob_locks: Arc<BlobLocks>,
     /// Validated configuration.
     pub config: Arc<Config>,
     /// Runtime state directory, also recorded in `config`.
@@ -55,6 +58,7 @@ impl AppState {
             config: Arc::new(config),
             meta,
             blobs,
+            blob_locks: Arc::new(BlobLocks::default()),
             setup: Arc::new(SetupGate::new(token)),
             throttle: Arc::new(LoginThrottle::new()),
             card_meta: Arc::new(CardMetaCache::default()),

@@ -29,7 +29,7 @@ use crate::password::{hash_password, verify_password};
 use crate::problem::{Problem, ProblemKind};
 use crate::session;
 use crate::state::AppState;
-use crate::tokens::{read_form, Fields, FormError};
+use crate::tokens::{read_form_up_to, Fields, FormError, MAX_FORM_BYTES};
 use crate::validate::{validate_password_policy, FieldError};
 
 /// Most characters in a display name.
@@ -105,8 +105,19 @@ pub(crate) async fn browser_post(
     headers: &HeaderMap,
     body: Body,
 ) -> Result<(Principal, Fields), Response> {
+    browser_post_up_to(state, auth, (uri, headers), body, MAX_FORM_BYTES).await
+}
+
+/// The same as [`browser_post`] for a form of at most `limit` bytes.
+pub(crate) async fn browser_post_up_to(
+    state: &AppState,
+    auth: &Auth,
+    (uri, headers): (&Uri, &HeaderMap),
+    body: Body,
+    limit: usize,
+) -> Result<(Principal, Fields), Response> {
     let principal = browser_principal(state, auth, uri, headers)?;
-    let fields = read_form(body)
+    let fields = read_form_up_to(body, limit)
         .await
         .map_err(|err| form_refused(state, uri, headers, err))?;
     if !csrf::submitted_matches(headers, fields.get("csrf")) {

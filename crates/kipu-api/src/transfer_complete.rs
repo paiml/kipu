@@ -114,6 +114,10 @@ async fn store_blob(
     let store = state
         .blobs_of(repo)
         .map_err(|refusal| refusal.into_api(state))?;
+    let _lock = state
+        .blob_locks
+        .lock(&repo.storage_backend, spec.blake3)
+        .await;
     if stored_on_backend(state, repo, spec.blake3).await? {
         return Ok(());
     }
