@@ -43,8 +43,12 @@ mod history;
 mod lifecycle;
 mod model_pages;
 mod models;
+mod org_fields;
 mod org_invites;
+mod org_member_pages;
+mod org_page_parts;
 mod org_pages;
+mod org_settings_pages;
 mod orgs;
 mod protocol;
 mod purge;
@@ -65,6 +69,8 @@ mod access_tests;
 mod admin_tests;
 #[cfg(test)]
 mod auth_tests;
+#[cfg(test)]
+mod browser_tests;
 #[cfg(test)]
 mod card_tests;
 #[cfg(test)]

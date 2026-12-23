@@ -20,6 +20,7 @@ use serde_json::json;
 use tokio::net::TcpListener;
 
 use crate::mock_lifecycle;
+use crate::mock_orgs::{self, OrgState};
 use crate::mock_routes;
 use crate::mock_transfer;
 
@@ -96,6 +97,8 @@ pub(crate) struct MockState {
     pub(crate) commits: HashMap<Digest, CommitInfo>,
     pub(crate) blobs: HashMap<Digest, Vec<u8>>,
     pub(crate) sessions: HashMap<Digest, Session>,
+    /// Organizations, members, invitations, teams and repository roles.
+    pub(crate) orgs: OrgState,
     /// One `METHOD path?query` line per request, in arrival order.
     pub(crate) log: Vec<String>,
     /// How many requests carried a `Range` header.
@@ -229,6 +232,7 @@ fn router(state: Shared) -> Router {
             get(mock_transfer::resolve),
         )
         .merge(model_routes())
+        .merge(mock_orgs::routes())
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             check_headers,

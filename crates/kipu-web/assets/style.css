@@ -2728,6 +2728,34 @@ select.input {
   margin: 0;
 }
 
+/* A role select and its button on one table row. The column header names the select on screen;
+   its own label stays for screen readers. */
+.role-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.role-form .field {
+  margin: 0;
+}
+
+.role-form .input {
+  width: auto;
+}
+
+.role-form label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .badge-admin {
   background: var(--accent-soft);
   color: var(--accent-deep);

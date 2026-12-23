@@ -10,6 +10,7 @@ use kipu_api::operator::MAX_TOKEN_DAYS;
 use tracing_subscriber::EnvFilter;
 
 use crate::cli_lifecycle::{ModelLifecycle, PurgeArgs, TagCommand};
+use crate::cli_orgs::{AccessCommand, OrgCommand, TeamCommand};
 use crate::remote::{self, RepoRef, Target, DEFAULT_BRANCH};
 
 /// Top-level command line.
@@ -151,6 +152,12 @@ pub(crate) enum RemoteCommand {
     Tag(TagCommand),
     /// Permanently remove the bytes of one file.
     Purge(PurgeArgs),
+    /// Manage organizations, their members and invitations.
+    #[command(subcommand)]
+    Org(OrgCommand),
+    /// Manage the teams of an organization.
+    #[command(subcommand)]
+    Team(TeamCommand),
 }
 
 /// Model repository commands.
@@ -168,6 +175,9 @@ pub(crate) enum ModelCommand {
     /// Visibility, deletion and restore.
     #[command(flatten)]
     Lifecycle(ModelLifecycle),
+    /// Who may act on a repository: accounts and teams with a role.
+    #[command(subcommand)]
+    Access(AccessCommand),
 }
 
 /// Visibility keywords accepted by `model create` and `model visibility`.

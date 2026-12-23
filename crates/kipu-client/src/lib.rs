@@ -13,6 +13,7 @@ mod error;
 mod hashing;
 mod http;
 mod lifecycle;
+mod orgs;
 mod place;
 mod pull;
 mod push;
@@ -37,11 +38,17 @@ mod mock_fixtures;
 #[cfg(test)]
 mod mock_lifecycle;
 #[cfg(test)]
+mod mock_orgs;
+#[cfg(test)]
 mod mock_routes;
 #[cfg(test)]
 mod mock_server;
 #[cfg(test)]
+mod mock_teams;
+#[cfg(test)]
 mod mock_transfer;
+#[cfg(test)]
+mod orgs_tests;
 #[cfg(test)]
 mod pull_tests;
 #[cfg(test)]
@@ -63,6 +70,7 @@ pub use config::{default_cache_dir, ClientConfig};
 pub use error::ClientError;
 pub use kipu_core::Digest;
 pub use lifecycle::{PurgeTarget, RefKind};
+pub use orgs::AccessKind;
 pub use pull::{PullOptions, PullReport};
 pub use push::{PushOptions, PushReport};
 

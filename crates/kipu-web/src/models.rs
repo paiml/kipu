@@ -41,8 +41,13 @@ const HEX_DIGITS: &[u8; 16] = b"0123456789ABCDEF";
 /// Values and messages for the new-model form.
 #[derive(Debug, Clone, Copy)]
 pub struct NewModelForm<'a> {
-    /// The signed-in handle, shown read-only as the namespace.
+    /// The signed-in handle. Shown as the namespace when `owner` is empty.
     pub namespace: &'a str,
+    /// Namespaces the person may create in, their own first. With more than one, the form shows
+    /// a select named `owner`.
+    pub owners: &'a [&'a str],
+    /// Namespace the model is created in, selected in the form.
+    pub owner: &'a str,
     /// Model name to put back in the field.
     pub name: &'a str,
     /// Selected visibility keyword: `public`, `internal` or `private`.
@@ -162,13 +167,37 @@ fn new_model_form(form: &NewModelForm<'_>) -> Markup {
     html! {
         form method="post" action="/models/new" {
             (hidden_input("csrf", form.csrf))
-            (namespace_field(form.namespace))
+            (owner_field(form))
             (text_field(&name_field(form)))
             (visibility_field(form))
             div class="form-actions" {
                 (submit_button(ButtonVariant::Primary, "Create model"))
             }
         }
+    }
+}
+
+/// The namespace choice: a select when the person may create in several namespaces, otherwise the
+/// one namespace as read-only text.
+fn owner_field(form: &NewModelForm<'_>) -> Markup {
+    if form.owners.len() > 1 {
+        let choices: Vec<(&str, &str)> = form.owners.iter().map(|owner| (*owner, *owner)).collect();
+        select_field(&SelectField {
+            id: "owner",
+            label: "Namespace",
+            name: "owner",
+            options: &choices,
+            selected: Some(form.owner),
+            hint: Some("The model is created in the namespace you choose."),
+            error: None,
+        })
+    } else {
+        let shown = if form.owner.is_empty() {
+            form.namespace
+        } else {
+            form.owner
+        };
+        namespace_field(shown)
     }
 }
 

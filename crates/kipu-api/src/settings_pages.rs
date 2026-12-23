@@ -16,7 +16,7 @@ use kipu_web::model_settings::{
     deleted_models_page, model_settings_page, DeletedRow, SettingsForm,
 };
 
-use crate::auth::Auth;
+use crate::auth::{Auth, Principal};
 use crate::csrf;
 use crate::http::{html_with_optional_cookie, respond_problem, see_other_with_cookies};
 use crate::lifecycle::{apply_update, list_deleted, restore, soft_delete};
@@ -49,7 +49,7 @@ struct Notes<'a> {
 }
 
 /// The not-found page, for a caller who may see the model but not change it.
-fn missing(state: &AppState, uri: &Uri, headers: &HeaderMap) -> Response {
+pub(crate) fn missing(state: &AppState, uri: &Uri, headers: &HeaderMap) -> Response {
     respond_problem(
         state,
         uri.path(),
@@ -80,6 +80,18 @@ async fn settings_page(page: RepoPage) -> Response {
     render_settings(&state, &auth, &headers, (&repo, StatusCode::OK), &notes).await
 }
 
+/// The signed-in caller of a page that was already found to be theirs to manage.
+pub(crate) fn signed_in_or_problem<'a>(
+    state: &AppState,
+    auth: &'a Auth,
+    headers: &HeaderMap,
+) -> Result<&'a Principal, Response> {
+    let kind = ProblemKind::Unauthenticated;
+    auth.0
+        .as_ref()
+        .ok_or_else(|| respond_problem(state, "/", headers, kind, "Sign in."))
+}
+
 /// The settings page for `repo`, which the caller may change.
 async fn render_settings(
     state: &AppState,
@@ -88,14 +100,9 @@ async fn render_settings(
     (repo, status): (&Repo, StatusCode),
     notes: &Notes<'_>,
 ) -> Response {
-    let Some(principal) = auth.0.as_ref() else {
-        return respond_problem(
-            state,
-            "/",
-            headers,
-            ProblemKind::Unauthenticated,
-            "Sign in.",
-        );
+    let principal = match signed_in_or_problem(state, auth, headers) {
+        Ok(principal) => principal,
+        Err(response) => return response,
     };
     let (csrf, set_cookie) = csrf::csrf_for_page(headers);
     let viewer = principal.viewer(&csrf);

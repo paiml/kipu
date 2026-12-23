@@ -16,6 +16,7 @@ use crate::cli::{
     VisibilityArg,
 };
 use crate::commands_lifecycle as lifecycle;
+use crate::commands_orgs as orgs;
 use crate::output;
 use crate::remote::{self, RepoRef, Target, DEFAULT_BRANCH};
 
@@ -84,6 +85,9 @@ pub(crate) async fn remote(global: &GlobalArgs, command: RemoteCommand) -> Resul
         RemoteCommand::Model(ModelCommand::Lifecycle(command)) => {
             lifecycle::model(&client, command).await
         }
+        RemoteCommand::Model(ModelCommand::Access(command)) => orgs::access(&client, command).await,
+        RemoteCommand::Org(command) => orgs::org(&client, command).await,
+        RemoteCommand::Team(command) => orgs::team(&client, command).await,
         RemoteCommand::Tag(command) => lifecycle::tag(&client, command).await,
         RemoteCommand::Purge(args) => lifecycle::purge(&client, args).await,
         RemoteCommand::Push(args) => push(&client, args).await,

@@ -29,6 +29,53 @@ pub(crate) fn assert_model_rules(html: &str) {
     assert_document_rules(&html.replace(BASE_URL, ""));
 }
 
+/// Forms in the page body: every `<form` except the sign-out form that the shared header adds for
+/// a signed-in viewer.
+pub(crate) fn content_forms(html: &str) -> usize {
+    html.matches("<form")
+        .count()
+        .saturating_sub(html.matches("action=\"/logout\"").count())
+}
+
+/// Every form on the page is a POST and carries the CSRF token as a hidden field.
+pub(crate) fn assert_csrf_in_every_form(html: &str, csrf: &str) {
+    let forms = html.matches("<form ").count();
+    let posts = html.matches("<form method=\"post\"").count();
+    let tokens = html
+        .matches(&format!("name=\"csrf\" value=\"{csrf}\""))
+        .count();
+    assert_eq!(posts, forms, "every form must be a POST");
+    assert_eq!(tokens, forms, "every form must carry the csrf token");
+}
+
+/// Every text input and select that is not hidden has an id, a `<label for>` points at that id,
+/// and no id appears twice on the page.
+pub(crate) fn assert_every_field_labelled(html: &str) {
+    for tag in html
+        .split('<')
+        .filter(|t| t.starts_with("input") || t.starts_with("select"))
+    {
+        let tag = tag.split('>').next().unwrap_or_default();
+        if tag.contains("type=\"hidden\"") {
+            continue;
+        }
+        let id = tag
+            .split(" id=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .unwrap_or_else(|| panic!("field without an id: {tag}"));
+        assert!(
+            html.contains(&format!("for=\"{id}\"")),
+            "no label for field {id}"
+        );
+        assert_eq!(
+            html.matches(&format!(" id=\"{id}\"")).count(),
+            1,
+            "id {id} is not unique"
+        );
+    }
+}
+
 pub(crate) fn viewer() -> Viewer<'static> {
     Viewer {
         handle: "ada",
@@ -57,6 +104,8 @@ pub(crate) fn header() -> ModelHeader<'static> {
 fn blank_form() -> NewModelForm<'static> {
     NewModelForm {
         namespace: "ada",
+        owners: &[],
+        owner: "ada",
         name: "",
         visibility: "public",
         csrf: "csrf-abc",
@@ -209,6 +258,8 @@ fn new_model_form_error_is_a_critical_banner_without_the_summary() {
 fn new_model_escapes_every_user_supplied_value() {
     let form = NewModelForm {
         namespace: PAYLOAD,
+        owners: &[],
+        owner: PAYLOAD,
         name: PAYLOAD,
         visibility: "public",
         csrf: "c",
@@ -223,6 +274,60 @@ fn new_model_escapes_every_user_supplied_value() {
     assert_model_rules(&out);
     assert!(!out.contains("<script>alert(1)"));
     assert!(out.contains(ESCAPED));
+}
+
+#[test]
+fn owner_select_escapes_every_namespace_it_lists() {
+    let form = NewModelForm {
+        owners: &[PAYLOAD, "ada"],
+        owner: PAYLOAD,
+        ..blank_form()
+    };
+    let out = new_model_page(&viewer(), &form).into_string();
+    assert_model_rules(&out);
+    assert!(!out.contains("<script>alert(1)"));
+    assert!(out.contains(&format!(
+        "<option value=\"{ESCAPED}\" selected>{ESCAPED}</option>"
+    )));
+}
+
+#[test]
+fn owner_select_offers_every_namespace_with_the_chosen_one_selected() {
+    let form = NewModelForm {
+        owners: &["ada", "research"],
+        owner: "research",
+        ..blank_form()
+    };
+    let out = new_model_page(&viewer(), &form).into_string();
+    assert!(out.contains("<select class=\"input\" id=\"owner\" name=\"owner\""));
+    assert!(out.contains("<label for=\"owner\">Namespace</label>"));
+    assert!(out.contains("<option value=\"ada\">ada</option>"));
+    assert!(out.contains("<option value=\"research\" selected>research</option>"));
+    assert!(!out.contains("id=\"namespace\""));
+}
+
+#[test]
+fn a_single_owner_stays_the_read_only_namespace() {
+    let form = NewModelForm {
+        owners: &["ada"],
+        owner: "ada",
+        ..blank_form()
+    };
+    let out = new_model_page(&viewer(), &form).into_string();
+    assert!(out.contains("id=\"namespace\" type=\"text\" value=\"ada\" readonly"));
+    assert!(!out.contains("name=\"owner\""));
+}
+
+#[test]
+fn the_new_model_form_has_csrf_and_labels_on_every_field() {
+    let form = NewModelForm {
+        owners: &["ada", "research"],
+        name_error: Some("Name is already taken."),
+        ..blank_form()
+    };
+    let out = new_model_page(&viewer(), &form).into_string();
+    assert_csrf_in_every_form(&out, "csrf-abc");
+    assert_every_field_labelled(&out);
 }
 
 #[test]

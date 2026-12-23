@@ -25,7 +25,7 @@ Kipu is one Rust binary that serves a web interface, a versioned JSON API and a 
 
 ## Data model
 
-A model lives at `{namespace}/{name}`. Its pages are under `/models/{namespace}/{name}`; the JSON API is under `/api/v1/models/{namespace}/{name}`.
+A model lives at `{namespace}/{name}`. A namespace is an account's handle or an organization's. Its pages are under `/models/{namespace}/{name}`; the JSON API is under `/api/v1/models/{namespace}/{name}`.
 
 - A **revision** is an immutable manifest: a list of paths with their digests and sizes, a parent, an author and a message. Its id is the digest of the canonical manifest bytes.
 - A **reference** is a branch or tag pointing at a revision. Branches move only by an authorized push; a tag never moves.
@@ -54,11 +54,26 @@ A client names the protocol major version it speaks in the `Kipu-Protocol` heade
 Access is decided by three inputs: who the caller is, the role they hold on the repository, and the repository's visibility. The API enforces all three; the pages only reflect the result.
 
 - **Accounts** sign in with a password (Argon2id). A browser session is an `HttpOnly` cookie whose stored form is a hash, and every state-changing form carries a CSRF value. Repeated failures throttle a handle.
-- **API tokens** are `kipu_` plus random bytes, shown once and stored only as a SHA-256. Each has scopes (`models:read`, `models:write`, `models:admin`, `tokens:manage`), an expiry and instant revocation.
+- **API tokens** are `kipu_` plus random bytes, shown once and stored only as a SHA-256. Each has scopes (`models:read`, `models:write`, `models:admin`, `orgs:read`, `orgs:admin`, `tokens:manage`), an expiry and instant revocation.
 - **Visibility** is one of Public, View-only, Internal and Private. A repository is Private by default, and a caller without access gets `404`, not `403`, so its existence is not revealed. View-only lets anyone read the card, tree and history, but serves no file bytes except small text files and the images the card shows.
+- **Organizations** own a namespace and have members, each an owner, a maintainer or a member (see the table below). An account joins only by accepting an invitation, which is sent to its handle. An organization always keeps one owner whose account is active, and it can be deleted only when it has no models, soft-deleted ones included.
+- **Repository roles** are read, write and admin. An account or a team can be given one on a single repository, and the highest role counts. Teams belong to an organization and can hold roles only on its repositories; accounts outside the organization can be given a role directly. Roles are read from the database on every request, so taking one away works at once.
 - **Instance administrators** use `/admin`: totals, user management (add a user, grant or remove the administrator role) and the audit log. Nobody can change their own role, and the last administrator cannot be demoted. These pages accept a browser session only, never a token.
 
-Sign-ins, token and profile changes, visibility changes, deletions, purges and user-management actions are written to an audit log.
+What an organization role allows:
+
+| | Member | Maintainer | Owner |
+| --- | --- | --- | --- |
+| See the teams and who is in them | yes | yes | yes |
+| Create a model in the namespace | if the organization allows it | yes | yes |
+| Manage teams | no | yes | yes |
+| Invite, remove and change the role of people | no | yes, except owners | yes |
+| Edit the profile, delete the organization | no | no | yes |
+| Admin role on every model | no | no | yes |
+
+Maintainers and members see and change a private model only through a repository role. Whoever creates a model in an organization gets the admin role on it. Members can leave an organization or a team themselves, and leaving an organization removes the roles they held on its models. Each profile field and the member list has its own visibility: public, signed-in accounts or members.
+
+Sign-ins, token and profile changes, organization, team and access changes, visibility changes, deletions, purges and user-management actions are written to an audit log.
 
 ## Lifecycle
 

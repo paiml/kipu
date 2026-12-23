@@ -135,6 +135,7 @@ fn account_menu(viewer: &Viewer<'_>) -> Markup {
                     li { a href="/settings/profile" { "Account" } }
                     li { a href="/settings/tokens" { "Settings" } }
                     li { a href="/settings/deleted" { "Deleted models" } }
+                    li { a href="/orgs" { "Organizations" } }
                     @if viewer.instance_admin {
                         li { a href="/admin" { "Administration" } }
                     }
@@ -393,6 +394,7 @@ mod tests {
         assert!(menu.contains("<a href=\"/settings/profile\">Account</a>"));
         assert!(menu.contains("<a href=\"/settings/tokens\">Settings</a>"));
         assert!(menu.contains("<a href=\"/settings/deleted\">Deleted models</a>"));
+        assert!(menu.contains("<a href=\"/orgs\">Organizations</a>"));
         assert!(menu.contains("<form method=\"post\" action=\"/logout\""));
         assert!(menu.contains("name=\"csrf\" value=\"csrf-abc\""));
         assert!(menu.contains("Log out</button>"));

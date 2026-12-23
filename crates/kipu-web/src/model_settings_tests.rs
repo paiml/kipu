@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::layout::assert_document_rules;
-use crate::models::models_tests::{header, viewer, ESCAPED, PAYLOAD};
+use crate::models::models_tests::{
+    assert_csrf_in_every_form, assert_every_field_labelled, header, viewer, ESCAPED, PAYLOAD,
+};
 
 fn form() -> SettingsForm<'static> {
     SettingsForm {
@@ -95,4 +97,33 @@ fn an_empty_deleted_list_says_so() {
     let html = deleted_models_page(&viewer(), &[], None).into_string();
     assert!(html.contains("You have no deleted models."));
     assert!(!html.contains("<table"));
+}
+
+#[test]
+fn the_settings_page_links_to_the_access_page_under_its_sub_tabs() {
+    let html = render(&form());
+    assert!(html.contains("aria-label=\"Settings sections\""));
+    assert!(html.contains("href=\"/models/ada/weights/settings\" aria-current=\"page\""));
+    assert!(html.contains("href=\"/models/ada/weights/settings/access\""));
+    assert!(html.contains(">Access</a>"));
+}
+
+#[test]
+fn the_settings_page_has_csrf_in_every_form_and_labels_on_every_field() {
+    let html = render(&form());
+    assert_csrf_in_every_form(&html, "csrf-abc");
+    assert_every_field_labelled(&html);
+}
+
+#[test]
+fn the_settings_page_escapes_its_messages() {
+    let hostile = SettingsForm {
+        notice: Some(PAYLOAD),
+        error: Some(PAYLOAD),
+        confirm_error: Some(PAYLOAD),
+        ..form()
+    };
+    let html = render(&hostile);
+    assert!(!html.contains("<script>alert(1)"));
+    assert!(html.contains(ESCAPED));
 }
