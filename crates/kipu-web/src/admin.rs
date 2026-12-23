@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The administration pages: an overview with the instance totals, the users and their roles,
-//! and the audit log. They share one title and one row of tabs, and an instance administrator
-//! reaches them from the account menu.
+//! the storage backends and the audit log. They share one title and one row of tabs, and an
+//! instance administrator reaches them from the account menu.
 
 use maud::{html, Markup};
 
@@ -90,6 +90,8 @@ pub enum AdminTab {
     Overview,
     /// Accounts and roles.
     Users,
+    /// The storage backends and their state.
+    Storage,
     /// The audit log.
     Audit,
 }
@@ -99,13 +101,14 @@ impl AdminTab {
         match self {
             Self::Overview => 0,
             Self::Users => 1,
-            Self::Audit => 2,
+            Self::Storage => 2,
+            Self::Audit => 3,
         }
     }
 }
 
 /// The page frame: title, the row of tabs and `body`.
-fn admin_page(viewer: &Viewer<'_>, tab: AdminTab, title: &str, body: &Markup) -> Markup {
+pub(crate) fn admin_page(viewer: &Viewer<'_>, tab: AdminTab, title: &str, body: &Markup) -> Markup {
     let items = [
         Tab {
             label: "Overview",
@@ -115,6 +118,11 @@ fn admin_page(viewer: &Viewer<'_>, tab: AdminTab, title: &str, body: &Markup) ->
         Tab {
             label: "Users",
             href: "/admin/users",
+            count: None,
+        },
+        Tab {
+            label: "Storage",
+            href: "/admin/storage",
             count: None,
         },
         Tab {
@@ -381,4 +389,4 @@ fn audit_row(event: &AuditRow<'_>) -> Markup {
 
 #[cfg(test)]
 #[path = "admin_tests.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -10,7 +10,8 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use futures::StreamExt;
 use kipu_core::wire::{CompleteRequest, CompleteResponse, PART_SIZE};
-use kipu_meta::{BlobRecord, Upload, UploadState};
+use kipu_core::Digest;
+use kipu_meta::{BlobRecord, Repo, Upload, UploadState};
 use kipu_storage::{ByteStream, StorageError};
 use sha2::{Digest as _, Sha256};
 
@@ -61,9 +62,23 @@ async fn finish(
     }
     let dir = staging::session_dir(&state.data_dir, spec.id);
     ensure_all_parts(state, upload, &dir).await?;
-    store_blob(state, upload, &dir).await?;
+    let repo = repo_of(state, upload).await?;
+    store_blob(state, &repo, upload, &dir).await?;
     close_session(state, upload, &dir).await;
     Ok(done)
+}
+
+/// The repository that the upload belongs to. Its backend decides where the bytes go.
+async fn repo_of(state: &AppState, upload: &Upload) -> Result<Repo, Response> {
+    let found = state
+        .meta
+        .get_repo_by_id(upload.spec.repo_id)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, "repository lookup failed");
+            Refusal::internal().into_api(state)
+        })?;
+    found.ok_or_else(|| Refusal::internal().into_api(state))
 }
 
 async fn ensure_all_parts(
@@ -91,15 +106,15 @@ async fn ensure_all_parts(
 /// not written again.
 async fn store_blob(
     state: &AppState,
+    repo: &Repo,
     upload: &Upload,
     dir: &std::path::Path,
 ) -> Result<(), Response> {
     let spec = &upload.spec;
-    let existing = state.meta.get_blob(spec.blake3).await.map_err(|err| {
-        tracing::error!(error = %err, "blob lookup failed");
-        Refusal::internal().into_api(state)
-    })?;
-    if existing.is_some() {
+    let store = state
+        .blobs_of(repo)
+        .map_err(|refusal| refusal.into_api(state))?;
+    if stored_on_backend(state, repo, spec.blake3).await? {
         return Ok(());
     }
     let hasher = Arc::new(Mutex::new(Sha256::new()));
@@ -107,12 +122,29 @@ async fn store_blob(
         staging::assembled(dir, staging::part_count(spec.size, PART_SIZE)),
         Arc::clone(&hasher),
     );
-    let outcome = state.blobs.put(&spec.blake3, stream).await;
+    let outcome = store.put(&spec.blake3, stream).await;
     if let Err(err) = outcome {
         return Err(put_failure(state, upload, dir, &err).await);
     }
-    check_sha256(state, upload, dir, &hasher).await?;
-    record_blob(state, upload).await
+    check_sha256(state, repo, upload, dir, &hasher).await?;
+    record_blob(state, repo, upload).await
+}
+
+/// Whether the repository's backend already holds the blob. Another backend's copy does not count.
+async fn stored_on_backend(
+    state: &AppState,
+    repo: &Repo,
+    blake3: Digest,
+) -> Result<bool, Response> {
+    let found = state
+        .meta
+        .blob_on(blake3, &repo.storage_backend)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, "blob location lookup failed");
+            Refusal::internal().into_api(state)
+        })?;
+    Ok(found.is_some())
 }
 
 /// Pass `stream` through while feeding every chunk to `hasher`.
@@ -146,6 +178,7 @@ async fn put_failure(
 /// just wrote, is removed again.
 async fn check_sha256(
     state: &AppState,
+    repo: &Repo,
     upload: &Upload,
     dir: &std::path::Path,
     hasher: &Arc<Mutex<Sha256>>,
@@ -157,9 +190,7 @@ async fn check_sha256(
     if computed.as_slice() == upload.spec.sha256.as_bytes() {
         return Ok(());
     }
-    if let Err(err) = state.blobs.delete(&upload.spec.blake3).await {
-        tracing::error!(error = %err, "removing a blob with a bad SHA-256 failed");
-    }
+    remove_unrecorded(state, repo, upload.spec.blake3).await;
     abort_session(state, upload, dir).await;
     Err(api_problem(
         state,
@@ -168,7 +199,28 @@ async fn check_sha256(
     ))
 }
 
-async fn record_blob(state: &AppState, upload: &Upload) -> Result<(), Response> {
+/// Delete the bytes that this session just wrote on the repository's backend. The bytes stay
+/// when a location row already says that backend holds them, and when the check itself fails.
+async fn remove_unrecorded(state: &AppState, repo: &Repo, blake3: Digest) {
+    match state.meta.blob_on(blake3, &repo.storage_backend).await {
+        Ok(None) => delete_from_backend(state, repo, &blake3).await,
+        Ok(Some(_)) => {}
+        Err(err) => {
+            tracing::error!(error = %err, "blob location lookup failed; keeping the bytes");
+        }
+    }
+}
+
+async fn delete_from_backend(state: &AppState, repo: &Repo, blake3: &Digest) {
+    let Ok(store) = state.blobs_of(repo) else {
+        return;
+    };
+    if let Err(err) = store.delete(blake3).await {
+        tracing::error!(error = %err, "removing a blob with a bad SHA-256 failed");
+    }
+}
+
+async fn record_blob(state: &AppState, repo: &Repo, upload: &Upload) -> Result<(), Response> {
     let spec = &upload.spec;
     state
         .meta
@@ -176,7 +228,7 @@ async fn record_blob(state: &AppState, upload: &Upload) -> Result<(), Response> 
             blake3: spec.blake3,
             sha256: Some(spec.sha256),
             size: spec.size,
-            backend: spec.backend.clone(),
+            backend: repo.storage_backend.clone(),
         })
         .await
         .map_err(|err| {

@@ -10,13 +10,15 @@ use std::sync::{Arc, PoisonError};
 
 use kipu_core::card::CardMeta;
 use kipu_core::Digest;
-use kipu_meta::{MetadataStore, SqliteStore};
-use kipu_storage::{BlobStore, LocalStore};
+use kipu_meta::{MetadataStore, Repo, SqliteStore};
+use kipu_storage::BlobStore;
 use tokio::sync::{Mutex, MutexGuard};
 
-use crate::config::{Config, StorageKind, DEFAULT_STORAGE};
+use crate::blob_stores::BlobStores;
+use crate::config::Config;
 use crate::csrf::constant_eq;
 use crate::error::ServeError;
+use crate::repo_auth::Refusal;
 use crate::setup::{self, PreparedToken};
 use crate::throttle::LoginThrottle;
 
@@ -25,8 +27,8 @@ use crate::throttle::LoginThrottle;
 pub struct AppState {
     /// Control-plane storage: accounts, settings, repositories and audit.
     pub meta: Arc<dyn MetadataStore>,
-    /// Blob storage for file bytes.
-    pub blobs: Arc<dyn BlobStore>,
+    /// The configured blob backends. Use [`AppState::blobs_of`] to reach a repository's backend.
+    pub blobs: Arc<BlobStores>,
     /// Validated configuration.
     pub config: Arc<Config>,
     /// Runtime state directory, also recorded in `config`.
@@ -45,7 +47,7 @@ impl AppState {
     pub async fn open(config: Config) -> Result<Self, ServeError> {
         fs::create_dir_all(&config.data_dir)?;
         let meta: Arc<dyn MetadataStore> = Arc::new(open_sqlite(&config).await?);
-        let blobs = open_blobs(&config)?;
+        let blobs = Arc::new(BlobStores::open(&config)?);
         let token = startup_setup(meta.as_ref(), &config).await?;
         sweep_sessions(meta.as_ref()).await;
         Ok(Self {
@@ -56,6 +58,22 @@ impl AppState {
             setup: Arc::new(SetupGate::new(token)),
             throttle: Arc::new(LoginThrottle::new()),
             card_meta: Arc::new(CardMetaCache::default()),
+        })
+    }
+}
+
+impl AppState {
+    /// The blob backend that holds the files of `repo`. A repository bound to a backend that the
+    /// configuration does not name is logged and answered as an internal error.
+    pub(crate) fn blobs_of(&self, repo: &Repo) -> Result<&Arc<dyn BlobStore>, Refusal> {
+        self.blobs.get(&repo.storage_backend).ok_or_else(|| {
+            tracing::error!(
+                namespace = %repo.namespace,
+                name = %repo.name,
+                backend = %repo.storage_backend,
+                "repository uses a storage backend that the configuration does not define"
+            );
+            Refusal::internal()
         })
     }
 }
@@ -186,15 +204,6 @@ pub async fn open_sqlite(config: &Config) -> Result<SqliteStore, ServeError> {
     let store = SqliteStore::open(&config.database_path).await?;
     store.migrate().await?;
     Ok(store)
-}
-
-/// Blob storage for the `default` backend, or the data directory when none is configured.
-fn open_blobs(config: &Config) -> Result<Arc<dyn BlobStore>, ServeError> {
-    let root = match config.storage.get(DEFAULT_STORAGE) {
-        Some(StorageKind::Local { root }) => root.clone(),
-        None => config.data_dir.clone(),
-    };
-    Ok(Arc::new(LocalStore::new(root)?))
 }
 
 /// Run first-run startup. Returns the setup token while setup is still pending, or `None` once

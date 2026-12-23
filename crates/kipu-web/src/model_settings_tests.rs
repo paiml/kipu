@@ -11,6 +11,7 @@ fn form() -> SettingsForm<'static> {
     SettingsForm {
         csrf: "csrf-abc",
         visibility: "view_only",
+        storage: "default",
         restore_days: 30,
         notice: None,
         error: None,
@@ -41,6 +42,18 @@ fn the_page_has_a_visibility_form_with_the_current_choice_selected() {
         );
     }
     assert!(html.contains("name=\"csrf\" value=\"csrf-abc\""));
+}
+
+#[test]
+fn the_storage_backend_is_shown_read_only_and_escaped() {
+    let html = render(&SettingsForm {
+        storage: PAYLOAD,
+        ..form()
+    });
+    assert!(html.contains("id=\"storage\" type=\"text\""));
+    assert!(html.contains("readonly"));
+    assert!(html.contains(ESCAPED) && !html.contains(PAYLOAD));
+    assert!(!html.contains("name=\"storage\""), "not a submitted field");
 }
 
 #[test]

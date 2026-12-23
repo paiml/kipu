@@ -48,11 +48,13 @@ pub(crate) async fn create_model(
     namespace: &str,
     name: &str,
     visibility: Option<&str>,
+    storage: Option<&str>,
 ) -> Result<ModelSummary> {
     let body = CreateModelRequest {
         namespace: namespace.to_owned(),
         name: name.to_owned(),
         visibility: visibility.map(str::to_owned),
+        storage: storage.map(str::to_owned),
     };
     http.json(http.post("/api/v1/models").json(&body)).await
 }

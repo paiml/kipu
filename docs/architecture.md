@@ -16,7 +16,7 @@ Kipu is one Rust binary that serves a web interface, a versioned JSON API and a 
 | --- | --- |
 | `kipu-core` | Digests, ids, roles, visibility, the manifest format, name and path rules, URL helpers and wire types. No I/O. |
 | `kipu-meta` | The `MetadataStore` trait, its SQLite implementation, migrations and a conformance suite any implementation must pass. |
-| `kipu-storage` | The `BlobStore` trait, the local backend and its conformance suite. |
+| `kipu-storage` | The `BlobStore` trait, the local and S3 backends and their shared conformance suite. |
 | `kipu-api` | The HTTP service (axum): authentication, the JSON API, the upload and download paths, and the page handlers. |
 | `kipu-web` | Server-rendered HTML (maud), the stylesheet and the small scripts the pages load. |
 | `kipu-wasm` | The hashing code the browser uploader runs, compiled to WebAssembly. |
@@ -34,6 +34,10 @@ A model lives at `{namespace}/{name}`. A namespace is an account's handle or an 
 ## Storage
 
 Metadata lives in a database behind `MetadataStore`; blobs live in a named backend behind `BlobStore`. The local backend writes `{root}/blobs/blake3/{aa}/{bb}/{digest}`, through a temporary file that is hashed, synced and renamed into place, so a blob is never visible half written.
+
+The S3 backend writes `{prefix}blobs/blake3/{aa}/{digest}` to one bucket. Small blobs are sent in one request. Larger ones use a multipart upload that is completed only after the digest of all the bytes matched, and is aborted otherwise. Clients never talk to the bucket: uploads and downloads pass through the server, which checks permissions and digests on the way.
+
+Several backends can be configured. A repository is bound to one when it is created, and all its files live there. The database records which backends hold each blob, so the same file in two repositories on different backends is stored on both, and a purge removes it from every one of them.
 
 The traits are the contract for further backends. Each backend must pass the shared conformance suite, and the same suite runs against the in-memory and file-based SQLite stores.
 

@@ -163,21 +163,29 @@ async fn refuse_purged(state: &AppState, blobs: &[Blob]) -> Result<(), Response>
     Ok(())
 }
 
-/// Whether the blob is already stored on the repository's backend with the declared size.
+/// Whether the blob is already stored on the repository's backend with the declared size. A copy
+/// on another backend does not count: the bytes must be uploaded for this repository.
 async fn known_blob(state: &AppState, repo: &Repo, blob: &Blob) -> Result<bool, Response> {
     let record = state.meta.get_blob(blob.blake3).await.map_err(|err| {
         tracing::error!(error = %err, "blob lookup failed");
         Refusal::internal().into_api(state)
     })?;
-    match record {
-        Some(found) if found.size != blob.size => Err(api_problem(
+    if record.is_some_and(|found| found.size != blob.size) {
+        return Err(api_problem(
             state,
             ProblemKind::InvalidRequest,
             format!("Blob {} is stored with a different size.", blob.blake3),
-        )),
-        Some(found) => Ok(found.backend == repo.storage_backend),
-        None => Ok(false),
+        ));
     }
+    let here = state
+        .meta
+        .blob_on(blob.blake3, &repo.storage_backend)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, "blob location lookup failed");
+            Refusal::internal().into_api(state)
+        })?;
+    Ok(here.is_some())
 }
 
 /// The open session for this blob, or a new one.

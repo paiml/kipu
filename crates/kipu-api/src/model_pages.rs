@@ -19,6 +19,7 @@ use kipu_web::orgs::OrgProfileView;
 
 use crate::auth::{percent_encode, require_signed_in, Auth};
 use crate::browse::history_page;
+use crate::config::DEFAULT_STORAGE;
 use crate::csrf;
 use crate::history::{self, HistoryError};
 use crate::http::{html_response, html_with_optional_cookie, respond_problem};
@@ -127,12 +128,15 @@ async fn new_form(
     let viewer = principal.viewer(&csrf);
     let owners = owner_choices(&state, &principal).await;
     let owner_names: Vec<&str> = owners.iter().map(String::as_str).collect();
+    let storages: Vec<&str> = state.blobs.names().collect();
     let form = NewModelForm {
         namespace: &principal.account.handle,
         owners: &owner_names,
         owner: &principal.account.handle,
         name: "",
         visibility: "private",
+        storages: &storages,
+        storage: DEFAULT_STORAGE,
         csrf: &csrf,
         name_error: None,
         form_error: None,
@@ -156,7 +160,16 @@ async fn new_submit(post: BrowserPost) -> Response {
         "" => principal.account.handle.clone(),
         chosen => chosen.to_owned(),
     };
-    let created = create_repo_for(&state, &principal, &owner, &name, Some(&visibility)).await;
+    let storage = fields.get("storage").map(str::to_owned);
+    let created = create_repo_for(
+        &state,
+        &principal,
+        &owner,
+        &name,
+        Some(&visibility),
+        storage.as_deref(),
+    )
+    .await;
     match created {
         Ok(repo) => {
             let location = urls::model_path(&repo.namespace, &repo.name);
@@ -167,12 +180,15 @@ async fn new_submit(post: BrowserPost) -> Response {
             let message = failure_message(&failure);
             let owners = owner_choices(&state, &principal).await;
             let owner_names: Vec<&str> = owners.iter().map(String::as_str).collect();
+            let storages: Vec<&str> = state.blobs.names().collect();
             let form = NewModelForm {
                 namespace: &principal.account.handle,
                 owners: &owner_names,
                 owner: &owner,
                 name: &name,
                 visibility: &visibility,
+                storages: &storages,
+                storage: storage.as_deref().unwrap_or(DEFAULT_STORAGE),
                 csrf: &csrf,
                 name_error: message.0,
                 form_error: message.1,
@@ -187,6 +203,10 @@ async fn new_submit(post: BrowserPost) -> Response {
 /// `(name field message, form message)` for a failed creation.
 fn failure_message(failure: &CreateFailure) -> (Option<&str>, Option<&str>) {
     match failure {
+        CreateFailure::Invalid {
+            field: "storage",
+            message,
+        } => (None, Some(message)),
         CreateFailure::Invalid { message, .. } => (Some(message), None),
         CreateFailure::Taken => (Some("That owner already has a model with that name."), None),
         CreateFailure::Forbidden(refusal) => (None, Some(refusal.detail)),

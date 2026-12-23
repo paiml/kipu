@@ -159,6 +159,12 @@ impl BlobStore for LocalStore {
             max_object_size: None,
         }
     }
+
+    async fn probe(&self) -> Result<()> {
+        fs::metadata(&self.blobs).await?;
+        fs::metadata(&self.staging).await?;
+        Ok(())
+    }
 }
 
 /// Create the staging file, stream `data` into it while hashing, and fsync it.

@@ -110,6 +110,7 @@ async fn render_settings(
     let form = SettingsForm {
         csrf: &csrf,
         visibility: repo.visibility.as_str(),
+        storage: &repo.storage_backend,
         restore_days: state.config.limits.soft_delete_days,
         notice: notes.notice,
         error: notes.error,

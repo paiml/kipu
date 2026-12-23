@@ -52,6 +52,11 @@ pub struct NewModelForm<'a> {
     pub name: &'a str,
     /// Selected visibility keyword: `public`, `internal` or `private`.
     pub visibility: &'a str,
+    /// Storage backends the viewer may choose from. The storage select appears only when there
+    /// is more than one.
+    pub storages: &'a [&'a str],
+    /// Selected storage backend name, one of `storages`.
+    pub storage: &'a str,
     /// CSRF value for the hidden field.
     pub csrf: &'a str,
     /// Message for the name field, when the name was refused.
@@ -170,6 +175,9 @@ fn new_model_form(form: &NewModelForm<'_>) -> Markup {
             (owner_field(form))
             (text_field(&name_field(form)))
             (visibility_field(form))
+            @if form.storages.len() > 1 {
+                (storage_field(form))
+            }
             div class="form-actions" {
                 (submit_button(ButtonVariant::Primary, "Create model"))
             }
@@ -222,6 +230,20 @@ fn name_field<'a>(form: &NewModelForm<'a>) -> Field<'a> {
         error: form.name_error,
         ..Field::new("name", "Name", "text", "off")
     }
+}
+
+/// The storage select, one option per backend, with the choice from the form selected.
+fn storage_field(form: &NewModelForm<'_>) -> Markup {
+    let options: Vec<(&str, &str)> = form.storages.iter().map(|name| (*name, *name)).collect();
+    select_field(&SelectField {
+        id: "storage",
+        label: "Storage",
+        name: "storage",
+        options: &options,
+        selected: Some(form.storage),
+        hint: Some("Where the files of this model are kept. It cannot be changed later."),
+        error: None,
+    })
 }
 
 /// The visibility select, with the choice from the form selected.

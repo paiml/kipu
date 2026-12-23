@@ -49,7 +49,7 @@ pub(crate) fn routes() -> Router<AppState> {
 pub(crate) enum CreateFailure {
     /// A field is not acceptable; the text says which and why.
     Invalid {
-        /// The form field at fault, `name` or `visibility`.
+        /// The form field at fault, `name`, `visibility` or `storage`.
         field: &'static str,
         /// What to change.
         message: String,
@@ -83,6 +83,7 @@ pub(crate) async fn create_repo_for(
     namespace: &str,
     name: &str,
     visibility: Option<&str>,
+    storage: Option<&str>,
 ) -> Result<Repo, CreateFailure> {
     let namespace =
         names::normalize_namespace(namespace).map_err(|err| CreateFailure::Invalid {
@@ -95,10 +96,29 @@ pub(crate) async fn create_repo_for(
         message: err.to_string(),
     })?;
     let visibility = parse_visibility(visibility)?;
-    let repo = insert_repo(state, &namespace, name, visibility).await?;
+    let storage = storage_choice(state, storage)?;
+    let repo = insert_repo(state, &namespace, name, visibility, storage).await?;
     grant_to_creator(state, principal, &repo).await?;
     record_creation(state, principal, &repo).await;
     Ok(repo)
+}
+
+/// The backend a new repository keeps its files on: the default when none is named. A name that
+/// the configuration does not define is refused, without listing the names that exist.
+pub(crate) fn storage_choice(
+    state: &AppState,
+    requested: Option<&str>,
+) -> Result<String, CreateFailure> {
+    let Some(name) = requested else {
+        return Ok(DEFAULT_STORAGE.to_owned());
+    };
+    if state.blobs.get(name).is_some() {
+        return Ok(name.to_owned());
+    }
+    Err(CreateFailure::Invalid {
+        field: "storage",
+        message: "The storage field names a backend that this server does not have.".to_owned(),
+    })
 }
 
 /// People create in their own namespace and in organizations whose policy lets their role create;
@@ -177,12 +197,13 @@ async fn insert_repo(
     namespace: &str,
     name: &str,
     visibility: Visibility,
+    storage: String,
 ) -> Result<Repo, CreateFailure> {
     let new = NewRepo {
         namespace: namespace.to_owned(),
         name: name.to_owned(),
         visibility,
-        storage_backend: DEFAULT_STORAGE.to_owned(),
+        storage_backend: storage,
     };
     state.meta.create_repo(new).await.map_err(|err| match err {
         MetaError::NameTaken => CreateFailure::Taken,
@@ -277,6 +298,7 @@ async fn create_model(
         &request.namespace,
         &request.name,
         request.visibility.as_deref(),
+        request.storage.as_deref(),
     )
     .await;
     match created {

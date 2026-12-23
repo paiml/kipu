@@ -171,6 +171,9 @@ pub(crate) enum ModelCommand {
         /// Who may see the repository. The server default applies when omitted.
         #[arg(long, value_enum, value_name = "VISIBILITY")]
         visibility: Option<VisibilityArg>,
+        /// Storage backend that holds the files. The server default applies when omitted.
+        #[arg(long, value_name = "NAME")]
+        storage: Option<String>,
     },
     /// Visibility, deletion and restore.
     #[command(flatten)]

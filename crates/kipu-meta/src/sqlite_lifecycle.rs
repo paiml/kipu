@@ -23,6 +23,7 @@ const BLOB_REPOS: &str = "SELECT DISTINCT r.namespace, r.name FROM revision_entr
      JOIN repos r ON r.id = e.repo_id WHERE e.blake3 = ? ORDER BY r.namespace, r.name";
 const PURGE_BLOB: &str = "UPDATE blobs SET state = 'purged', purged_at = ?, purge_reason = ? \
      WHERE blake3 = ? AND state = 'present'";
+const DELETE_LOCATIONS: &str = "DELETE FROM blob_locations WHERE blake3 = ?";
 const INSERT_TOMBSTONE: &str = "INSERT INTO tombstones (blake3, reason, at, refuse_reupload) \
      VALUES (?, ?, ?, ?) ON CONFLICT (blake3) DO NOTHING";
 const GET_TOMBSTONE: &str =
@@ -176,6 +177,10 @@ pub(crate) async fn purge_blob(
         tx.rollback().await?;
         return Ok(false);
     }
+    sqlx::query(DELETE_LOCATIONS)
+        .bind(blake3.hex())
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(INSERT_TOMBSTONE)
         .bind(blake3.hex())
         .bind(reason)

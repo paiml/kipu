@@ -1,15 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The browser side of model settings: the settings tab, visibility, deletion with a typed name,
-//! and restoring from the deleted list.
+//! restoring from the deleted list, and choosing the storage backend when a model is created.
 
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use kipu_meta::RepoState;
+use serde_json::{json, Value};
+use tempfile::TempDir;
 
-use crate::auth_tests::get_with;
+use crate::auth_tests::{account_id, get_with, make_token};
 use crate::browser_tests::{browser, page, post_form, FORM};
-use crate::tests::{encode, send, text_of, Fixture, HTML};
-use crate::transfer_tests::{ada, create};
+use crate::config::StorageKind;
+use crate::tests::{
+    complete_setup, encode, fixture, fixture_with_config, send, text_of, Fixture, HTML, PASSWORD,
+};
+use crate::transfer_tests::{ada, api, call, create, FAR_FUTURE};
 
 async fn state_of(fx: &Fixture, name: &str) -> RepoState {
     fx.state
@@ -156,4 +161,127 @@ async fn the_deleted_list_is_empty_until_something_is_deleted() {
     let (status, html) = page(&fx, &b, "/settings/deleted").await;
     assert_eq!(status, StatusCode::OK);
     assert!(html.contains("You have no deleted models."));
+}
+
+/// A server with `default` and a second local backend called `archive`, and `ada` with a write
+/// token. The returned directory is the second backend and must outlive the test.
+async fn two_backends() -> (Fixture, String, TempDir) {
+    let archive = TempDir::new().unwrap();
+    let root = archive.path().to_path_buf();
+    let fx = fixture_with_config(move |config| {
+        config
+            .storage
+            .insert("archive".to_owned(), StorageKind::Local { root });
+    })
+    .await;
+    complete_setup(&fx, "ada", PASSWORD).await;
+    let id = account_id(&fx, "ada").await;
+    let token = make_token(&fx, &id.to_string(), &["models:write"], FAR_FUTURE).await;
+    (fx, token, archive)
+}
+
+async fn backend_of(fx: &Fixture, name: &str) -> Option<String> {
+    let repo = fx.state.meta.get_repo("ada", name).await.unwrap()?;
+    Some(repo.storage_backend)
+}
+
+async fn create_json(fx: &Fixture, token: &str, body: &Value) -> (StatusCode, Value) {
+    call(fx, api("POST", "/api/v1/models", Some(token), Some(body))).await
+}
+
+#[tokio::test]
+async fn a_json_create_names_the_backend_the_model_uses() {
+    let (fx, token, _archive) = two_backends().await;
+    let body = json!({"namespace": "ada", "name": "m", "storage": "archive"});
+    let (status, value) = create_json(&fx, &token, &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{value}");
+    assert_eq!(backend_of(&fx, "m").await.as_deref(), Some("archive"));
+}
+
+#[tokio::test]
+async fn a_json_create_without_a_backend_uses_the_default() {
+    let (fx, token, _archive) = two_backends().await;
+    let body = json!({"namespace": "ada", "name": "m"});
+    let (status, value) = create_json(&fx, &token, &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{value}");
+    assert_eq!(backend_of(&fx, "m").await.as_deref(), Some("default"));
+}
+
+#[tokio::test]
+async fn an_unknown_backend_is_refused_without_listing_the_others() {
+    let (fx, token, _archive) = two_backends().await;
+    let body = json!({"namespace": "ada", "name": "m", "storage": "nowhere"});
+    let (status, value) = create_json(&fx, &token, &body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{value}");
+    let text = value.to_string();
+    assert!(text.contains("storage"), "{text}");
+    assert!(!text.contains("archive"), "{text}");
+    assert!(backend_of(&fx, "m").await.is_none());
+}
+
+#[tokio::test]
+async fn the_form_offers_a_storage_choice_only_when_there_are_several() {
+    let (fx, _token, _archive) = two_backends().await;
+    let b = browser(&fx, "ada").await;
+    let (status, html) = page(&fx, &b, "/models/new").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("name=\"storage\""), "{html}");
+    assert!(html.contains("archive"), "{html}");
+    let single = fixture().await;
+    complete_setup(&single, "ada", PASSWORD).await;
+    let b = browser(&single, "ada").await;
+    let (_, html) = page(&single, &b, "/models/new").await;
+    assert!(!html.contains("name=\"storage\""), "{html}");
+}
+
+#[tokio::test]
+async fn the_form_creates_the_model_on_the_chosen_backend() {
+    let (fx, _token, _archive) = two_backends().await;
+    let b = browser(&fx, "ada").await;
+    let (status, location, _) = post_form(
+        &fx,
+        &b,
+        "/models/new",
+        &[
+            ("name", "m"),
+            ("visibility", "private"),
+            ("storage", "archive"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(location, "/models/ada/m");
+    assert_eq!(backend_of(&fx, "m").await.as_deref(), Some("archive"));
+}
+
+#[tokio::test]
+async fn an_unknown_backend_in_the_form_creates_nothing() {
+    let (fx, _token, _archive) = two_backends().await;
+    let b = browser(&fx, "ada").await;
+    let (status, _, html) = post_form(
+        &fx,
+        &b,
+        "/models/new",
+        &[
+            ("name", "m"),
+            ("visibility", "private"),
+            ("storage", "nowhere"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(html.contains("does not have"), "{html}");
+    assert!(backend_of(&fx, "m").await.is_none());
+}
+
+#[tokio::test]
+async fn the_settings_tab_shows_the_backend_read_only() {
+    let (fx, token, _archive) = two_backends().await;
+    let body = json!({"namespace": "ada", "name": "m", "storage": "archive"});
+    assert_eq!(create_json(&fx, &token, &body).await.0, StatusCode::CREATED);
+    let b = browser(&fx, "ada").await;
+    let (status, html) = page(&fx, &b, "/models/ada/m/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("value=\"archive\""), "{html}");
+    assert!(html.contains("readonly"), "{html}");
 }

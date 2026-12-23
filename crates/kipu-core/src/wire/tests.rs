@@ -12,6 +12,42 @@ fn sha(byte: u8) -> Digest {
 }
 
 #[test]
+fn create_model_without_storage_leaves_the_key_out() {
+    let body = CreateModelRequest {
+        namespace: "ada".to_owned(),
+        name: "bert".to_owned(),
+        visibility: None,
+        storage: None,
+    };
+    let value = serde_json::to_value(&body).unwrap();
+    assert!(value.get("storage").is_none(), "{value}");
+}
+
+#[test]
+fn create_model_json_from_before_storage_still_parses() {
+    let old = json!({"namespace": "ada", "name": "bert", "visibility": "public"});
+    let parsed: CreateModelRequest = serde_json::from_value(old).unwrap();
+    assert_eq!(parsed.storage, None);
+    assert_eq!(parsed.visibility.as_deref(), Some("public"));
+}
+
+#[test]
+fn create_model_storage_round_trips_when_given() {
+    let body = CreateModelRequest {
+        namespace: "ada".to_owned(),
+        name: "bert".to_owned(),
+        visibility: None,
+        storage: Some("archive".to_owned()),
+    };
+    let value = serde_json::to_value(&body).unwrap();
+    assert_eq!(value["storage"], "archive");
+    assert_eq!(
+        serde_json::from_value::<CreateModelRequest>(value).unwrap(),
+        body
+    );
+}
+
+#[test]
 fn file_declarations_use_bare_hex() {
     let decl = FileDecl {
         path: "model.apr".to_owned(),

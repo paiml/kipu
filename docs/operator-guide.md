@@ -12,7 +12,7 @@ This guide is for the person who runs a Kipu instance. For how the system works,
 | Team | SQLite or PostgreSQL | S3-compatible or SMB, behind a reverse proxy | A lab or company on a private network. |
 | Public | PostgreSQL | S3-compatible, optionally behind a CDN | An open instance with anonymous reads enabled. |
 
-PostgreSQL and the S3 and SMB backends are planned (work packages W3.4, W2.5 and W2.6). Single-node SQLite with local blobs is the first mode to arrive.
+SQLite with local or S3-compatible blobs works today. PostgreSQL and the SMB backend are planned.
 
 Kipu makes no outbound network request unless the operator configures one (SSO, an S3 endpoint, webhooks). There is no telemetry and no update check by default.
 
@@ -34,13 +34,40 @@ The server reads one TOML file. The example is [deploy/kipu.example.toml](../dep
 | `[server] listen` | Address to bind. Defaults to loopback, `127.0.0.1:8080`. |
 | `[server] base_url` | Public address that users and clients see. |
 | `[database] url` | Database location. `sqlite://` URLs are the default for a single node. |
-| `[storage.<name>]` | A blob backend. `kind = "local"` needs `root`. `s3` and `smb` are planned. |
+| `[storage.<name>]` | A blob backend. `kind = "local"` needs `root`; for `kind = "s3"` see [S3-compatible storage](#s3-compatible-storage). `smb` is planned. When any backend is configured, one must be named `default`: new models use it unless told otherwise. |
 
 Rules that apply to every key:
 
 - Store no secrets in the file. Credentials come from an environment variable (`env:NAME`) or a file (`file:/path`), never from the database.
 - A non-loopback listener needs TLS. Put a TLS terminator in front, or use the built-in rustls listener once it exists.
 - In a container the listener must be `0.0.0.0:8080`, so the published port can reach the process. The container reads its configuration from `/etc/kipu/kipu.toml`, which must be mounted because the image does not include one.
+
+### S3-compatible storage
+
+```toml
+[storage.archive]
+kind = "s3"
+endpoint = "https://s3.example.internal"
+bucket = "models"
+credentials = "env:KIPU_ARCHIVE_S3"
+```
+
+| Key | Meaning |
+| --- | --- |
+| `endpoint` | Required. `http://` or `https://` and a host, without a path. |
+| `bucket` | Required. It must exist; Kipu does not create it. |
+| `credentials` | Required. `env:NAME` or `file:/absolute/path`. The value is `ACCESS_KEY:SECRET_KEY` on one line and is read at startup. |
+| `region` | Signing region. Defaults to `us-east-1`. |
+| `prefix` | Key prefix inside the bucket. Defaults to the bucket root. |
+| `path_style` | `true` (default) puts the bucket in the path, as most self-hosted servers expect; `false` puts it in the host name. |
+| `part_size_mib` | Size of one upload part, 5 to 1024. Defaults to 32. |
+
+- The key pair needs to read, write, delete and list objects in the bucket, and to abort multipart uploads.
+- Each running upload to the bucket holds about one part in memory, so a larger `part_size_mib` costs memory. For blobs of more than 1,000 parts the later parts grow, so that very large files fit within 10,000 parts.
+- An upload is assembled in `data_dir` before it goes to the bucket, so `data_dir` needs room for the largest file being pushed.
+- Set a bucket lifecycle rule that aborts incomplete multipart uploads after a few days. Kipu aborts its own failed ones, but cannot do so if the process is killed.
+- A model's backend is chosen when it is created (in the browser, or with `kipu model create --storage archive`) and cannot be changed yet. Do not rename or remove a backend that models use: their files stop being served until it is back.
+- Missing or malformed credentials stop the server at startup. A bucket that cannot be reached does not. Check it under **Administration**, **Storage** (`/admin/storage`), which shows whether each backend answers and how much it holds.
 
 ## First run
 

@@ -459,13 +459,17 @@ fn whoami_takes_no_arguments() {
 #[test]
 fn model_create_takes_a_repo_and_an_optional_visibility() {
     let cli = parse(&["model", "create", "acme/llama", "--visibility", "internal"]).unwrap();
-    let Command::Remote(RemoteCommand::Model(ModelCommand::Create { repo, visibility })) =
-        cli.command
+    let Command::Remote(RemoteCommand::Model(ModelCommand::Create {
+        repo,
+        visibility,
+        storage,
+    })) = cli.command
     else {
         unreachable!("parsed as model create");
     };
     assert_eq!(repo.to_string(), "acme/llama");
     assert!(matches!(visibility, Some(VisibilityArg::Internal)));
+    assert_eq!(storage, None);
     assert_eq!(VisibilityArg::Private.as_str(), "private");
 }
 

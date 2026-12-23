@@ -30,4 +30,7 @@ pub enum StorageError {
     /// The digest algorithm or operation is not supported by this store.
     #[error("unsupported digest algorithm or operation")]
     Unsupported,
+    /// The backend failed or refused a request. The message never holds a URL, key or secret.
+    #[error("storage backend: {0}")]
+    Backend(String),
 }

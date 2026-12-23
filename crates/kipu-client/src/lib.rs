@@ -116,7 +116,20 @@ impl Client {
         name: &str,
         visibility: Option<&str>,
     ) -> Result<ModelSummary, ClientError> {
-        api::create_model(&self.http, namespace, name, visibility).await
+        self.create_model_with_storage(namespace, name, visibility, None)
+            .await
+    }
+
+    /// Create a repository on a named storage backend. `storage` is a backend name from the
+    /// server configuration; the server default applies when it is `None`.
+    pub async fn create_model_with_storage(
+        &self,
+        namespace: &str,
+        name: &str,
+        visibility: Option<&str>,
+        storage: Option<&str>,
+    ) -> Result<ModelSummary, ClientError> {
+        api::create_model(&self.http, namespace, name, visibility, storage).await
     }
 
     /// One page of repositories, starting after `cursor` when given.

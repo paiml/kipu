@@ -108,6 +108,8 @@ fn blank_form() -> NewModelForm<'static> {
         owner: "ada",
         name: "",
         visibility: "public",
+        storages: &[],
+        storage: "default",
         csrf: "csrf-abc",
         name_error: None,
         form_error: None,
@@ -229,6 +231,46 @@ fn new_model_form_refills_the_name_and_selects_the_visibility() {
 }
 
 #[test]
+fn new_model_has_no_storage_select_with_one_backend_or_none() {
+    for storages in [&[][..], &["default"][..]] {
+        let form = NewModelForm {
+            storages,
+            ..blank_form()
+        };
+        let out = new_model_page(&viewer(), &form).into_string();
+        assert!(!out.contains("name=\"storage\""), "{storages:?}");
+        assert!(!out.contains("id=\"storage\""), "{storages:?}");
+    }
+}
+
+#[test]
+fn new_model_storage_select_lists_every_backend_and_selects_the_chosen_one() {
+    let form = NewModelForm {
+        storages: &["default", "archive"],
+        storage: "archive",
+        ..blank_form()
+    };
+    let out = new_model_page(&viewer(), &form).into_string();
+    assert!(out.contains("<select class=\"input\" id=\"storage\" name=\"storage\""));
+    assert!(out.contains("<option value=\"default\">default</option>"));
+    assert!(out.contains("<option value=\"archive\" selected>archive</option>"));
+    assert!(out.contains("Where the files of this model are kept."));
+    assert_model_rules(&out);
+}
+
+#[test]
+fn new_model_storage_names_are_escaped_in_the_options() {
+    let form = NewModelForm {
+        storages: &[PAYLOAD, "default"],
+        storage: "default",
+        ..blank_form()
+    };
+    let out = new_model_page(&viewer(), &form).into_string();
+    assert!(!out.contains("<script>alert(1)"), "raw payload");
+    assert!(out.contains(&format!("<option value=\"{ESCAPED}\">{ESCAPED}</option>")));
+}
+
+#[test]
 fn new_model_name_error_is_wired_to_its_field_like_the_other_forms() {
     let form = NewModelForm {
         name_error: Some("Name is already taken."),
@@ -262,6 +304,8 @@ fn new_model_escapes_every_user_supplied_value() {
         owner: PAYLOAD,
         name: PAYLOAD,
         visibility: "public",
+        storages: &[PAYLOAD, "archive"],
+        storage: PAYLOAD,
         csrf: "c",
         name_error: Some(PAYLOAD),
         form_error: Some(PAYLOAD),

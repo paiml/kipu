@@ -32,7 +32,7 @@ Kipu runs as one Rust binary. The control plane (accounts, permissions, manifest
 - Organizations with members, invitations and teams, and roles on single models for accounts and teams, in the browser or with `kipu org`, `kipu team` and `kipu model access`.
 - Branches and tags, visibility levels (including View-only), soft delete with restore, and purging a file's bytes.
 - Browsing and searching models, with a sidebar of categories, libraries, licenses and owners.
-- Blobs on a local path. S3-compatible and SMB storage, single sign-on and PostgreSQL are not built yet.
+- Blobs on a local path or in an S3-compatible bucket, chosen per model. SMB storage, single sign-on and PostgreSQL are not built yet.
 
 ## Try it
 
