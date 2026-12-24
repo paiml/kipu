@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Kipu binary: server and command-line client.
 
+#[cfg(test)]
+mod admin_attack_tests;
+#[cfg(test)]
+mod admin_tests;
 mod cli;
 mod cli_data;
 mod cli_jobs;
@@ -8,6 +12,7 @@ mod cli_keys;
 mod cli_lifecycle;
 mod cli_orgs;
 mod commands;
+mod commands_admin;
 mod commands_data;
 mod commands_jobs;
 mod commands_keys;

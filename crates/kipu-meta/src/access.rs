@@ -42,6 +42,17 @@ pub enum Suspension {
     NotFound,
 }
 
+/// What setting a new password for an account ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PasswordReset {
+    /// Sessions that were deleted.
+    pub sessions: u64,
+    /// API tokens that were deleted.
+    pub tokens: u64,
+    /// API tokens that still open the account.
+    pub tokens_left: u64,
+}
+
 /// A person whom the service has to vouch for again.
 #[derive(Clone, PartialEq, Eq)]
 pub struct HeldGrant {
@@ -68,6 +79,16 @@ pub trait AccessStore: Send + Sync {
     /// Suspend an account for an administrator. In one transaction its sessions, its tokens and
     /// its refresh tokens are deleted and its open uploads end.
     async fn suspend_account(&self, id: EntityId, at: &str) -> Result<Suspension>;
+    /// Set the password hash of an account and delete its sessions and, with `delete_tokens`, its
+    /// API tokens, in one transaction. `None` when there is no such account or it was erased.
+    /// Tokens that ended before `at` are not counted as left.
+    async fn reset_password(
+        &self,
+        id: EntityId,
+        hash: &str,
+        delete_tokens: bool,
+        at: &str,
+    ) -> Result<Option<PasswordReset>>;
     /// Let a suspended account sign in again. With `only`, a suspension by somebody else stays.
     /// The deleted sessions and tokens do not come back. False when nothing was lifted.
     async fn restore_account(

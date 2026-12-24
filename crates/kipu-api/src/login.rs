@@ -12,7 +12,7 @@ use axum::extract::{Form, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::Extension;
-use kipu_core::timestamp;
+use kipu_core::{timestamp, Digest};
 use kipu_meta::{Account, AccountState, AuditEvent, MetaError, NewSession};
 use kipu_web::account::{login_page, LoginForm};
 use serde::Deserialize;
@@ -56,6 +56,9 @@ pub struct NextQuery {
     /// Where to go after signing in.
     pub next: Option<String>,
 }
+
+/// Digits of the password fingerprint in the key of the throttle.
+const ATTEMPTS_DIGITS: usize = 16;
 
 /// Body of `POST /login`.
 #[derive(Deserialize)]
@@ -128,10 +131,14 @@ pub async fn login_submit(
         );
     }
     let handle = form.handle.as_deref().unwrap_or_default().trim().to_owned();
-    if let Err(wait) = state.throttle.check(&handle, unix_now()) {
+    let attempts = match lookup(&state, &handle).await {
+        Ok(account) => attempts_key(&handle, account.as_ref()),
+        Err(err) => return internal_failure(&state, &headers, LOGIN_PATH, &err),
+    };
+    if let Err(wait) = state.throttle.check(&attempts, unix_now()) {
         return throttled(&state, &headers, wait);
     }
-    match try_sign_in(&state, &headers, &form, &handle).await {
+    match try_sign_in(&state, &headers, &form, &handle, &attempts).await {
         Ok(response) => response,
         Err(err) => internal_failure(&state, &headers, LOGIN_PATH, &err),
     }
@@ -170,6 +177,7 @@ async fn try_sign_in(
     headers: &HeaderMap,
     form: &SignInForm,
     handle: &str,
+    attempts: &str,
 ) -> Result<Response, MetaError> {
     let password = form.password.clone().unwrap_or_default();
     match active_match(state, handle, password).await? {
@@ -178,17 +186,25 @@ async fn try_sign_in(
             Ok(form_again(&next, external_name(state), LAPSED))
         }
         Some(account) => {
-            start_session(
-                state,
-                headers,
-                handle,
-                &account,
-                form.next.as_deref(),
-                EMPTY_DETAIL,
-            )
-            .await
+            let next = form.next.as_deref();
+            start_session(state, headers, &account, next, EMPTY_DETAIL).await
         }
-        None => fail_sign_in(state, handle, form.next.as_deref()).await,
+        None => {
+            state.throttle.record_failure(attempts, unix_now());
+            fail_sign_in(state, handle, form.next.as_deref()).await
+        }
+    }
+}
+
+/// What failed attempts are counted under: the handle and, for an account, its present password. A
+/// password that was reset is not locked out by the attempts at the one before it.
+fn attempts_key(handle: &str, account: Option<&Account>) -> String {
+    match account {
+        Some(account) => {
+            let present = Digest::sha256_of(account.password_hash.as_bytes()).hex();
+            format!("{}#{}", account.handle, &present[..ATTEMPTS_DIGITS])
+        }
+        None => handle.to_owned(),
     }
 }
 
@@ -233,13 +249,12 @@ async fn check_in_background(password: String, stored: Option<String>) -> bool {
     .unwrap_or(false)
 }
 
-/// Record the failure, write the audit event and show the form again with the generic message.
+/// Write the audit event of the failure and show the form again with the generic message.
 async fn fail_sign_in(
     state: &AppState,
     handle: &str,
     next: Option<&str>,
 ) -> Result<Response, MetaError> {
-    state.throttle.record_failure(handle, unix_now());
     let target: String = handle.chars().take(MAX_AUDIT_HANDLE_CHARS).collect();
     state
         .meta
@@ -276,12 +291,12 @@ fn form_again(next: &str, external: Option<&str>, message: &str) -> Response {
 pub(crate) async fn start_session(
     state: &AppState,
     headers: &HeaderMap,
-    handle: &str,
     account: &Account,
     next: Option<&str>,
     detail: &str,
 ) -> Result<Response, MetaError> {
-    state.throttle.record_success(handle);
+    let attempts = attempts_key(&account.handle, Some(account));
+    state.throttle.record_success(&attempts);
     let days = state.config.retention.session_days;
     let value = session::new_cookie_value();
     state

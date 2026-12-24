@@ -20,6 +20,7 @@ use crate::config::{Config, StorageKind};
 use crate::csrf::constant_eq;
 use crate::database_settings::{DatabaseConfig, PostgresSettings};
 use crate::error::ServeError;
+use crate::metrics::Metrics;
 use crate::oidc_pages::ExternalSignIn;
 use crate::repo_auth::Refusal;
 use crate::setup::{self, PreparedToken};
@@ -46,6 +47,8 @@ pub struct AppState {
     pub(crate) apr_cache: Arc<AprCache>,
     /// The external sign-in service, when `[oidc]` is configured.
     pub(crate) external: Option<Arc<ExternalSignIn>>,
+    /// Request counters and gauges read by the metrics listener.
+    pub(crate) metrics: Arc<Metrics>,
 }
 
 impl AppState {
@@ -72,6 +75,7 @@ impl AppState {
             throttle: Arc::new(LoginThrottle::new()),
             apr_cache: Arc::new(AprCache::default()),
             external,
+            metrics: Arc::new(Metrics::default()),
         })
     }
 }

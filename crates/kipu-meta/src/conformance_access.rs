@@ -6,8 +6,8 @@ use kipu_core::{Digest, EntityId};
 
 use crate::conformance::{check, ctx, new_account};
 use crate::{
-    AccountState, HeldGrant, MetadataStore, NewIdentity, NewSession, NewToken, SuspendedBy,
-    Suspension,
+    AccountState, HeldGrant, MetadataStore, NewIdentity, NewSession, NewToken, PasswordReset,
+    SuspendedBy, Suspension,
 };
 
 const ISSUER: &str = "https://access.example.org";
@@ -20,7 +20,8 @@ pub(crate) async fn run<S: MetadataStore>(store: &S) -> Result<(), String> {
     an_administrator_cuts_an_account_off(store).await?;
     the_service_cuts_an_account_off(store).await?;
     a_newer_sign_in_overtakes_a_check(store).await?;
-    access_lapses_without_a_confirmation(store).await
+    access_lapses_without_a_confirmation(store).await?;
+    a_password_reset_ends_sessions_and_keeps_tokens_unless_asked(store).await
 }
 
 /// The stored hash of a made-up session or token of an account.
@@ -187,6 +188,49 @@ async fn the_service_cuts_an_account_off<S: MetadataStore>(store: &S) -> Result<
             .await
             .map_err(ctx("restore after both"))?,
         "an administrator's suspension replaces the one of the service",
+    )
+}
+
+async fn a_password_reset_ends_sessions_and_keeps_tokens_unless_asked<S: MetadataStore>(
+    store: &S,
+) -> Result<(), String> {
+    let handle = "reset-one";
+    let id = linked(store, handle, "old-hash").await?;
+    let first = store
+        .reset_password(id, "new-hash", false, AT)
+        .await
+        .map_err(ctx("reset a password"))?;
+    let kept = PasswordReset {
+        sessions: 1,
+        tokens: 0,
+        tokens_left: 1,
+    };
+    let stored = store.get_account(id).await.map_err(ctx("get"))?;
+    check(
+        first == Some(kept)
+            && stored.is_some_and(|account| account.password_hash == "new-hash")
+            && access_of(store, id, handle).await? == (AccountState::Active, false, true),
+        "a reset ends the sessions and keeps the tokens",
+    )?;
+    let second = store
+        .reset_password(id, "new-hash", true, AT)
+        .await
+        .map_err(ctx("reset again"))?;
+    let gone = PasswordReset {
+        sessions: 0,
+        tokens: 1,
+        tokens_left: 0,
+    };
+    check(
+        second == Some(gone)
+            && access_of(store, id, handle).await? == (AccountState::Active, false, false),
+        "a reset deletes the tokens when asked",
+    )?;
+    let nobody = EntityId::generate(kipu_core::IdKind::Account);
+    let missing = store.reset_password(nobody, "hash", true, AT).await;
+    check(
+        missing.map_err(ctx("reset nobody"))?.is_none(),
+        "an unknown account cannot be reset",
     )
 }
 

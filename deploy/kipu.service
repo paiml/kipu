@@ -8,7 +8,9 @@
 #   install -m 0644 kipu.service /etc/systemd/system/kipu.service
 #   systemctl daemon-reload && systemctl enable --now kipu
 #
-# Status: `kipu serve` is not implemented yet, so this unit will not start a server.
+# Check the server with `kipu healthcheck --config /etc/kipu/kipu.toml`. It exits 0 when /healthz
+# answers 200. Put a TLS-terminating reverse proxy in front of it (see deploy/Caddyfile); Kipu
+# itself serves plain HTTP on the address in [server] listen.
 #
 # Environment-based storage credentials (for example credentials = "env:KIPU_ARCHIVE_S3")
 # go in /etc/kipu/env, mode 0600, owned by root. systemd reads that file before it drops

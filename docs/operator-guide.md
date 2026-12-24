@@ -2,7 +2,7 @@
 
 This guide is for the person who runs a Kipu instance. For how the system works, see [architecture.md](architecture.md).
 
-> **Status: pre-alpha.** `kipu serve`, `kipu admin bootstrap` and `kipu version` work. Each other command or key below is marked **planned** when it is not built yet.
+> **Status: pre-alpha.** Interfaces can still change before a 1.0 release, so read [Upgrades](#upgrades) before each one.
 
 ## Deployment modes
 
@@ -18,11 +18,14 @@ Kipu makes no outbound network request unless the operator configures one (SSO, 
 
 ## Packaging
 
-Three artifacts are defined in the repository. None of them serves traffic until `kipu serve` exists.
+The repository defines four ways to run Kipu.
 
-- **A static binary.** Built with `cargo build --release -p kipu`.
-- **A container image.** Built from the repository [Dockerfile](../Dockerfile). Its runtime is distroless and runs as UID 65532. It has no shell, so it has no built-in health check.
-- **A systemd unit.** [deploy/kipu.service](../deploy/kipu.service) runs the server as an ephemeral unprivileged user with state in `/var/lib/kipu`.
+- **A release archive.** `make package` (or `scripts/package.sh`) builds the binary in the Rust version that `rust-toolchain.toml` pins, inside the builder image named in the [Dockerfile](../Dockerfile). It writes `dist/kipu-{version}-linux-{arch}.tar.gz` and `dist/SHA256SUMS` next to it. The archive holds the binary, the systemd unit, the example configuration, LICENSE and NOTICE. Nothing is published. Check the archive with `sha256sum -c SHA256SUMS`. Setting `SOURCE_DATE_EPOCH` fixes the timestamps.
+- **A container image.** `docker build -t kipu .` builds it from the [Dockerfile](../Dockerfile). The runtime is distroless and runs as UID 65532. It has no shell and no package manager. Its health check is `kipu healthcheck`, so it needs no shell either. The image has no configuration: mount one at `/etc/kipu/kipu.toml`.
+- **A systemd unit.** [deploy/kipu.service](../deploy/kipu.service) runs the server as an ephemeral unprivileged user with state in `/var/lib/kipu`. It has a commented install sequence at the top.
+- **A compose stack.** [deploy/compose.yaml](../deploy/compose.yaml) runs Kipu, PostgreSQL 18 and Caddy. See [Compose stack](#compose-stack).
+
+Both base images of the Dockerfile are pinned by digest. The PostgreSQL and Caddy images in the compose file are pinned the same way.
 
 ## Configuration
 
@@ -38,12 +41,15 @@ The server reads one TOML file. The example is [deploy/kipu.example.toml](../dep
 | `[notices]` | Links to a privacy notice, terms and an abuse contact; see [Personal data](#personal-data). |
 | `[oidc]` | Sign-in with an external service; see [External sign-in](#external-sign-in). |
 | `[gc]` | Garbage collection; see [Storage maintenance](#storage-maintenance). |
+| `[limits]` | `view_only_text_bytes` (256 KiB), `soft_delete_days` (30) and `refuse_purged_reupload` (true). Each key is commented in the example. |
+| `[metrics]` | Off unless the table is present. Opens a second listener that answers only `GET /metrics`; see [Health and metrics](#health-and-metrics). |
+| `[bootstrap]` | Creates the first administrator at start, for containers; see [Automated setup](#automated-setup). |
 | `[storage.<name>]` | A blob backend. `kind = "local"` needs `root`; for `kind = "s3"` see [S3-compatible storage](#s3-compatible-storage). A network share is a `local` backend; see [Network shares](#network-shares). When any backend is configured, one must be named `default`: new models use it unless told otherwise. |
 
 Rules that apply to every key:
 
 - Store no secrets in the file. Credentials come from an environment variable (`env:NAME`) or a file (`file:/path`), never from the database.
-- A non-loopback listener needs TLS. Put a TLS terminator in front, or use the built-in rustls listener once it exists.
+- A non-loopback listener needs TLS. Kipu serves plain HTTP, so put a TLS terminator in front; [Running behind a proxy](#running-behind-a-proxy) shows one.
 - In a container the listener must be `0.0.0.0:8080`, so the published port can reach the process. The container reads its configuration from `/etc/kipu/kipu.toml`, which must be mounted because the image does not include one.
 
 ### Database
@@ -105,6 +111,36 @@ root = "/mnt/models/kipu"
 - Only stored files belong on the share. Keep `data_dir` and the SQLite database on a local disk.
 - The user that runs Kipu must be able to create, rename and delete files there. With the systemd unit, add the folder to `ReadWritePaths=` and `RequiresMountsFor=`.
 - Kipu refuses to start when the database lists files on a local backend whose folder holds none, because the share is then probably not mounted. If the files are really lost, create the folder `blobs/blake3/00` under `root` to start anyway.
+
+## Running behind a proxy
+
+Kipu serves plain HTTP. A reverse proxy in front of it terminates TLS, serves the public name and passes requests on. [deploy/Caddyfile](../deploy/Caddyfile) is a complete example. Keep Kipu's own listener on loopback, or on a network that only the proxy can reach.
+
+- **`base_url`** is the address people type, with `https://`. Kipu builds links and problem type URLs from it, so it must match the public name. A wrong value gives wrong links, not errors.
+- **Body size.** Kipu accepts JSON requests up to 64 MiB. A file is sent in parts, each one a request of its own, so no single request holds a whole file. The proxy's limit has to cover one part and the largest JSON request. The example sets no limit, which is Caddy's default.
+- **Buffering.** The proxy should pass uploads and downloads through as they arrive. The example sets `request_buffers 0` for the request body and `flush_interval -1`, so each response chunk is sent at once.
+- **Timeouts.** Kipu sets no timeout on a request. The example sets read and write timeouts to `0`, so a long upload or download is not cut off by an idle timer. The cost is that a slow client can hold a connection open for as long as it likes. Limit that at the network edge, or set timeouts that fit your slowest expected transfer.
+- **Certificates.** Caddy obtains and renews certificates for public names by itself. For a name that only your network resolves, change the Caddyfile as the Caddy documentation describes.
+
+## Compose stack
+
+[deploy/compose.yaml](../deploy/compose.yaml) runs three services: Kipu, PostgreSQL 18 and Caddy. Only Caddy publishes ports, 80 and 443 by default. Kipu and PostgreSQL sit on a network without a route out, and Kipu's root file system is read-only, with `/tmp` in memory, all capabilities dropped and no new privileges. Its data is in the volume `kipu-data`, and the database in `postgres-data`.
+
+1. **Make the two secret files.** Put each password on one line in `deploy/secrets/` (or the directory named by `KIPU_SECRETS_DIR`): `kipu-db-password`, the password of the database role `kipu`, and `kipu-admin-password`, the password of the first administrator. Keep them out of version control.
+2. **Let Kipu read them.** Kipu runs as UID 65532, and compose cannot set the owner or mode of a file secret. Do it by hand: `sudo chown 65532:65532` and `chmod 0400` on both files.
+3. **Set the address.** Edit `base_url` in [deploy/kipu.compose.toml](../deploy/kipu.compose.toml). That file is the Kipu configuration, mounted read-only. Compose does not substitute variables into it, so `base_url` is typed by hand. Put the same host name in `KIPU_SITE`, in the environment or in a `.env` file next to `compose.yaml`. Use `http://localhost:80` for a test without certificates.
+4. **Start.** `docker compose -f deploy/compose.yaml up -d --build`. Check it with `docker compose -f deploy/compose.yaml ps`: the `kipu` service shows `healthy` once the health check passes. The first start creates the administrator named in `[bootstrap]`, the handle `founder`, with the password from its secret file. Later starts do not create another.
+5. **Make a token and check the instance.** On the host, with the `kipu` binary:
+
+   ```sh
+   token="$(docker compose -f deploy/compose.yaml exec -T kipu kipu admin token \
+     --config /etc/kipu/kipu.toml --handle founder --name ops --scope models:admin --days 1)"
+   KIPU_ENDPOINT=https://kipu.example.internal KIPU_TOKEN="$token" kipu smoke
+   ```
+
+   `kipu smoke` pushes and pulls a file of 64 MiB and stops at the first failing step.
+
+Restarting the stack with `docker compose restart` restarts every service at once. Kipu may exit once while PostgreSQL is still starting, and its restart policy then brings it back. Kipu has no route out of the stack. An S3 backend or a sign-in service outside the host needs a network for Kipu that the file does not provide, so add one to `compose.yaml` on purpose.
 
 ## First run
 
@@ -192,9 +228,35 @@ hf download acme/classifier
 
 Set `HF_HUB_DISABLE_TELEMETRY=1` on the client to stop the usage reports of its own library. Uploads go through `kipu push` or the browser. While `HF_ENDPOINT` is set, models are looked up on this server only.
 
-### Lost administrator password (planned)
+### Lost administrator password
 
-Run `kipu admin reset-password {handle}` on the server host. It needs filesystem access to the data directory. Physical or shell access to the host is the root of trust, as with a CI server.
+Run this on the server's host, as a user that can read the configuration and the database:
+
+```sh
+kipu admin reset-password --handle ada --password-file /root/ada-password --config /etc/kipu/kipu.toml
+```
+
+- The new password is read from `--password-file`, one line. The file must be a regular file that only its owner can read (mode 600), not a link. `--password-file -` reads standard input instead, which keeps the password out of files and shell history. The password is never printed, logged or given as an argument.
+- The rules are those of the settings page: at least 12 characters, at most 1024 bytes.
+- It ends every session of the account at once. API tokens are **kept** by default, and the command says how many there are. Add `--revoke-tokens` to delete them too.
+- An account that is suspended stays suspended, and the command says so.
+- It works on the database directly and may run while the server runs. It does not need the server to be reachable.
+- The new password works at once, also after too many failed attempts with the old one.
+
+The audit log records `account.reset_password` with the actor `operator`, and the number of sessions ended and tokens kept or revoked. It holds no password.
+
+In a compose stack, the server runs in a container with no shell. Pipe the password into the command:
+
+```sh
+read -rs password
+printf '%s\n' "$password" | docker compose -f deploy/compose.yaml exec -T kipu \
+  kipu admin reset-password --handle founder --password-file - --config /etc/kipu/kipu.toml
+unset password
+```
+
+The file `kipu-admin-password` is read only at the first start. After a reset it no longer holds the administrator's password, so do not rely on it.
+
+Physical or shell access to the host is the root of trust, as with a CI server.
 
 ## Backups and restore
 
@@ -219,7 +281,7 @@ Everybody has to sign in again after a restore. API tokens keep working.
 
 ## Personal data
 
-Kipu stores for each account its handle, display name, email address, password hash, sessions (with address and browser name), tokens, signing keys, linked external sign-in, memberships and roles, and the audit events it caused.
+Kipu stores for each account its handle, display name, email address, password hash, sessions (with browser name), tokens, signing keys, linked external sign-in, memberships and roles, and the audit events it caused.
 
 ```toml
 [retention]
@@ -239,15 +301,68 @@ abuse_contact = "abuse@example.org"
 
 ## Upgrades
 
-- Back up before any upgrade. Migrations are forward-only: to go back, restore the backup.
-- Migrations run when the new server starts. `kipu migrate-db --check` lists the pending ones without applying them, and exits with an error when there are any. `kipu migrate-db` applies them without starting the server.
+Migrations are forward-only: to go back, restore a backup into an empty database with the version that wrote it, then upgrade again. So back up first.
 
-## Health and observability (planned)
+1. **Back up.** Write the database with `kipu backup --output FILE`, run as the server's user, and copy the stored files after it (see [Backups and restore](#backups-and-restore)). In a compose stack, stream it to the host from the container: `docker compose -f deploy/compose.yaml exec -T kipu kipu backup --config /etc/kipu/kipu.toml --output - > kipu-backup.jsonl`, with a `umask 077` set first, because the backup is a secret.
+2. **Install the new version.** For the systemd unit, install the new archive's binary to `/usr/local/bin/kipu` and keep the configuration. For the compose stack, `docker compose -f deploy/compose.yaml build kipu`. Compare the example configuration in the new archive with yours: every key is commented there with its default.
+3. **See what will change.** `kipu migrate-db --check --config /etc/kipu/kipu.toml` lists the pending migrations and changes nothing. Its exit status is an error when there are any.
+4. **Start.** The migrations run as the server starts. To apply them without starting the server, run `kipu migrate-db --config /etc/kipu/kipu.toml`. Restart the unit with `systemctl restart kipu`, or the stack with `docker compose -f deploy/compose.yaml up -d`.
+5. **Check.** `kipu healthcheck --config /etc/kipu/kipu.toml` should exit 0. Then `kipu fsck --quick` compares the stored files with the database by name and size, and `kipu smoke`, with `KIPU_ENDPOINT` set to the public address and `KIPU_TOKEN` to a token of an administrator, runs a push and a pull.
 
-- `GET /healthz` answers during setup and after it.
-- `GET /metrics` serves Prometheus metrics.
-- Logs are structured. OpenTelemetry export exists in the design and is off by default.
-- Use an HTTP probe from your orchestrator for health. The container image has no health check of its own.
+PostgreSQL is pinned to version 18 in the compose file. A move to another major version is not an upgrade of Kipu: use `kipu backup` and `kipu restore` into a new, empty database, as described under [Database](#database).
+
+## Health and metrics
+
+### Health
+
+`GET /healthz` answers `200` with the status and the version, during setup and after it. It needs no sign-in. Until setup is complete, every route except the unlock page, `/healthz` and the static files answers `503`.
+
+`kipu healthcheck` asks the same question from the command line:
+
+```sh
+kipu healthcheck --url https://kipu.example.org     # the base address, /healthz is added
+kipu healthcheck --config /etc/kipu/kipu.toml       # without --url, the listen address of the configuration
+```
+
+- Exit status 0 means `200`. Anything else exits 1 and prints one line on standard error.
+- It waits at most 3 seconds, does not follow redirects, uses no proxy and sends no token.
+- Without `--url`, the configuration is read the way `serve` reads it. An unspecified listen address (`0.0.0.0` or `::`) is replaced with the loopback address.
+- The container image runs it every 30 seconds as its health check, with the configuration at `/etc/kipu/kipu.toml`. The systemd unit lists it in its header for manual checks. Orchestrators with HTTP probes can use `/healthz` directly.
+
+Logs go to standard error as text. `RUST_LOG` sets the filter, and the default is `info`.
+
+### Metrics
+
+Metrics are off by default. Turning them on opens a second listener that answers only `GET /metrics`, in the Prometheus text format 0.0.4:
+
+```toml
+[metrics]
+listen = "127.0.0.1:9090"     # the default when the table is present
+```
+
+- Every other path or method on that listener answers `404`. `/metrics` on the public listener answers `404` as well.
+- The listener has no authentication. Bind it to loopback or to a private network, and do not publish its port. If it cannot bind, Kipu stops at start. In the container, set `listen = "0.0.0.0:9090"` and keep the port on the internal network, so that a scraper on that network can reach it.
+- Labels never hold a path, a handle, a model name or anything else a client chooses.
+
+| Series | Meaning |
+| --- | --- |
+| `kipu_http_requests_total{method,status}` | Responses sent. `method` is GET, HEAD, POST, PUT, PATCH, DELETE or OTHER. `status` is the class `2xx` to `5xx`. |
+| `kipu_http_request_duration_seconds` | Histogram, without labels, of the time until the response headers are sent. Buckets: 0.005, 0.025, 0.1, 0.5, 1, 5 and 30 seconds. |
+| `kipu_http_requests_in_flight` | Requests being answered now. |
+| `kipu_build_info{version}` | Always 1. |
+| `kipu_database_up` | 1 when the database answers, 0 when it does not or takes longer than 5 seconds. |
+| `kipu_accounts`, `kipu_models`, `kipu_stored_bytes` | Instance totals, read at scrape time and reused for 15 seconds. They are omitted while the database is down. |
+
+A scrape answers `200` even when the database is down, so `kipu_database_up` is the series to alert on. Requests that are dropped before a response is written are not counted.
+
+A Prometheus scrape job for a listener on loopback:
+
+```yaml
+scrape_configs:
+  - job_name: kipu
+    static_configs:
+      - targets: ["127.0.0.1:9090"]
+```
 
 ## Storage maintenance
 
@@ -283,3 +398,18 @@ To repair a damaged file, restore it from a copy of the backend. "Untracked" fil
 - An upload that is running at the moment of the switch is refused and has to be sent again; `kipu push` can simply be repeated.
 - The old copies are removed by garbage collection after the grace period, so a move needs room on both backends until then.
 - If the server stops during a move, start the move again.
+
+## Checklist before opening to others
+
+Work through this before people outside your team get an address.
+
+- [ ] The public address is `https://`, the `base_url` names it, and only the proxy's ports are reachable from outside. Kipu's listener is on loopback or on the proxy's network.
+- [ ] The metrics listener, if it is on, is bound to loopback or a private network and is not published.
+- [ ] Every secret file (`file:` values, the compose secrets, the password files) is readable only by the user that needs it, and is not in version control.
+- [ ] There is an administrator with a password, not only accounts from a sign-in service, so that you can get in when that service is down.
+- [ ] `[retention]`, `[notices]` and the abuse contact are set, so that the footer and **Report content** lead somewhere.
+- [ ] The choices of the setup wizard are the ones you want: anonymous access (off by default), who may create organizations (administrators only by default) and the default visibility of new repositories (Private by default).
+- [ ] `[gc] automatic` is a decision you made on purpose. With `false`, someone runs `kipu gc --confirm` or uses the Maintenance page.
+- [ ] Backups run on a schedule, the files are copied after the database backup, and a restore into a scratch database has been tried.
+- [ ] `kipu fsck --quick` runs on a schedule, and `kipu healthcheck` or an HTTP probe on `/healthz` watches the instance.
+- [ ] The instance has its own data directory and database. Two servers never share a directory, a bucket prefix or a database.

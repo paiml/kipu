@@ -38,6 +38,7 @@ Kipu runs as one Rust binary. The control plane (accounts, permissions, manifest
 - Downloads with the Hugging Face tools: `HF_ENDPOINT=https://{your server}/hf` makes `hf download`, `huggingface_hub` and `transformers` read from Kipu, with a Kipu API token as `HF_TOKEN`.
 - Blobs on a local path or in an S3-compatible bucket, chosen per model. A model can be moved to another backend later.
 - SQLite or PostgreSQL for the metadata, with backup and restore on either.
+- Operations: a password reset on the server host, `kipu healthcheck` and `/healthz`, optional Prometheus metrics on their own listener, a release archive, a container image with a health check, a systemd unit, and a compose stack with PostgreSQL and Caddy in front.
 
 ## Try it
 
@@ -85,7 +86,9 @@ Install pmat once with `cargo install pmat --locked`. [CONTRIBUTING.md](CONTRIBU
 docker build -t kipu .
 ```
 
-The image is multi-stage and based on distroless `cc-debian12:nonroot`; CI builds it and checks that it answers `/healthz`. The [Dockerfile](Dockerfile) documents the expected configuration mount.
+The image is multi-stage and based on distroless `cc-debian12:nonroot`; CI builds it and checks that it answers `/healthz`. Its health check is `kipu healthcheck`. The [Dockerfile](Dockerfile) documents the expected configuration mount.
+
+`deploy/compose.yaml` runs Kipu with PostgreSQL 18, and Caddy in front for TLS. `make package` writes a release archive to `dist/`. The [operator guide](docs/operator-guide.md) covers both.
 
 ## License
 

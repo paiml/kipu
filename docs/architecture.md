@@ -102,7 +102,7 @@ For `.apr` files the model page shows the header and the main metadata fields. I
 
 Access is decided by three inputs: who the caller is, the role they hold on the repository, and the repository's visibility. The API enforces all three; the pages only reflect the result.
 
-- **Accounts** sign in with a password (Argon2id). A browser session is an `HttpOnly` cookie whose stored form is a hash, and every state-changing form carries a CSRF value. Repeated failures throttle a handle.
+- **Accounts** sign in with a password (Argon2id). A browser session is an `HttpOnly` cookie whose stored form is a hash, and every state-changing form carries a CSRF value. Repeated failures throttle a handle. An operator who has lost the only administrator's password resets it on the server host with `kipu admin reset-password`. That command writes to the database directly, so it needs no browser session, and it ends the account's sessions.
 - **External sign-in** uses OpenID Connect: the authorization code flow with PKCE, a state and a nonce. ID tokens are accepted only with an RS256 or ES256 signature from the service's published keys. An account is linked to the issuer and subject of a person, never to an email address or a name, and linking asks for the account's password. An attempt is carried by a signed cookie that lasts ten minutes, so the server stores nothing for it. Memberships that follow the service's groups are marked as such, and one made or changed by hand is left alone.
 - **Removal** reaches every way in. A suspension deletes the sessions and API tokens of the account in the transaction that suspends it, and each request checks that the account is active. For people of the sign-in service, the server redeems their refresh token every few minutes: `invalid_grant` suspends the account, and an account that nobody confirmed for a day is refused on every request. Refresh tokens are encrypted with a key made from the client secret, and backups leave them out.
 - **API tokens** are `kipu_` plus random bytes, shown once and stored only as a SHA-256. Each has scopes (`models:read`, `models:write`, `models:admin`, `orgs:read`, `orgs:admin`, `tokens:manage`), an expiry and instant revocation.
@@ -157,8 +157,13 @@ People who may push can edit a model's `README.md` in the browser at `/models/{n
 - Files that can run code when loaded (for example pickles) are flagged on the model page.
 - Names, revisions and paths are validated and normalized against traversal.
 - A listener on a non-loopback address needs TLS in front of it.
+- The metrics listener is optional and separate. It answers only `GET /metrics`, has no authentication and carries no caller-chosen values in its labels, so it belongs on loopback or a private network.
 - Private signing keys never reach the server. Text that could be one is refused and not shown back.
 - Passwords and API tokens are never stored in a recoverable form, and storage credentials come from environment variables or files, never from the database.
+
+## Operations
+
+The server has one listener for the pages and the API, and an optional second one for Prometheus. The container's health check runs `kipu healthcheck`, a client of `/healthz` that needs no shell, so the distroless image can use it. The release archive, the container image, the systemd unit and the compose stack (Kipu, PostgreSQL and a Caddy proxy) are described in the [operator guide](operator-guide.md).
 
 ## Quality
 

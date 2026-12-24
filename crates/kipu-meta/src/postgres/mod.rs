@@ -17,6 +17,7 @@ mod live_tests;
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgArguments, PgConnectOptions, PgPool, PgPoolOptions, PgRow};
@@ -36,6 +37,9 @@ static MIGRATOR: Migrator = sqlx::migrate!("./migrations-postgres");
 const POOL_SIZE: u32 = 16;
 /// Advisory lock that a write transaction holds.
 const WRITE_LOCK: i64 = 0x6b69_7075_0001;
+/// Longest a request waits for a connection. A database that is away then gives an error page
+/// instead of a page that never loads.
+const ACQUIRE_LIMIT: Duration = Duration::from_secs(10);
 /// Advisory lock that a running server holds on its own connection.
 const SERVER_LOCK: i64 = 0x6b69_7075_0002;
 
@@ -69,6 +73,7 @@ impl PgStore {
     async fn connect(options: PgConnectOptions) -> Result<Self> {
         let pool = PgPoolOptions::new()
             .max_connections(POOL_SIZE)
+            .acquire_timeout(ACQUIRE_LIMIT)
             .connect_with(options.clone())
             .await?;
         Ok(Self {

@@ -45,7 +45,7 @@ use std::str::FromStr;
 use async_trait::async_trait;
 use kipu_core::{CoreError, Digest, EntityId, Visibility};
 
-pub use access::{AccessStore, HeldGrant, SuspendedBy, Suspension};
+pub use access::{AccessStore, HeldGrant, PasswordReset, SuspendedBy, Suspension};
 pub use backup::{
     BackupEnd, BackupError, BackupHeader, BackupStore, BACKUP_FORMAT, BACKUP_VERSION,
 };

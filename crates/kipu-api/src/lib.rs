@@ -70,6 +70,7 @@ mod key_pages;
 mod keys_api;
 mod lifecycle;
 mod maintenance;
+mod metrics;
 mod model_index;
 mod model_pages;
 mod models;
@@ -155,6 +156,10 @@ mod key_pages_tests;
 mod keys_api_tests;
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod metrics_attack_tests;
+#[cfg(test)]
+mod metrics_tests;
 #[cfg(test)]
 mod model_index_tests;
 #[cfg(test)]

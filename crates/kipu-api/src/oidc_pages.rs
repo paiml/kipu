@@ -271,16 +271,7 @@ async fn sign_in_as(
     };
     match entry {
         Entry::Account(account) => {
-            match login::start_session(
-                state,
-                headers,
-                &account.handle,
-                &account,
-                Some(next),
-                SIGN_IN_DETAIL,
-            )
-            .await
-            {
+            match login::start_session(state, headers, &account, Some(next), SIGN_IN_DETAIL).await {
                 Ok(response) => response,
                 Err(err) => store_problem(state, CALLBACK_PATH, headers, &err),
             }

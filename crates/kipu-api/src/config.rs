@@ -26,6 +26,8 @@ pub const DEFAULT_DATA_DIR: &str = "./data";
 pub const DEFAULT_STORAGE: &str = "default";
 /// Listen address used when the configuration does not name one: loopback only.
 pub const DEFAULT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
+/// Address of the metrics listener when `[metrics]` gives none: loopback only.
+pub const DEFAULT_METRICS_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9090);
 
 /// Validated server configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +52,8 @@ pub struct Config {
     pub notices: SiteNotices,
     /// Sign-in through an external service, when configured.
     pub oidc: Option<OidcConfig>,
+    /// Address of the Prometheus listener, when `[metrics]` is present. It is off by default.
+    pub metrics: Option<SocketAddr>,
 }
 
 /// The `[gc]` table: when garbage collection may remove what is unused.
@@ -181,6 +185,9 @@ pub enum ConfigError {
     /// `[storage]` names backends but none is called `default`.
     #[error("[storage] has no default backend: add [storage.default], because new models use it unless told otherwise")]
     MissingDefaultStorage,
+    /// `metrics.listen` is not a socket address.
+    #[error("metrics.listen {0:?} is not a socket address such as 127.0.0.1:9090")]
+    InvalidMetricsListen(String),
     /// `[bootstrap]` has an empty handle.
     #[error("bootstrap.handle must not be empty")]
     EmptyBootstrapHandle,
@@ -241,6 +248,7 @@ impl Config {
             retention: RetentionConfig::default(),
             notices: SiteNotices::default(),
             oidc: None,
+            metrics: None,
             data_dir,
         }
     }
@@ -313,6 +321,14 @@ struct RawConfig {
     retention: RetentionConfig,
     notices: RawNotices,
     oidc: Option<RawOidc>,
+    metrics: Option<RawMetrics>,
+}
+
+/// Raw `[metrics]` table. Its presence turns the metrics listener on.
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields, default)]
+struct RawMetrics {
+    listen: Option<String>,
 }
 
 /// Raw `[server]` table.
@@ -369,6 +385,7 @@ impl RawConfig {
         let retention = resolve_retention(self.retention)?;
         let notices = resolve_notices(self.notices)?;
         let oidc = self.oidc.map(resolve_oidc).transpose()?;
+        let metrics = resolve_metrics(self.metrics)?;
         Ok(Config {
             data_dir,
             server: ServerConfig { listen, base_url },
@@ -380,6 +397,7 @@ impl RawConfig {
             retention,
             notices,
             oidc,
+            metrics,
         })
     }
 }
@@ -407,6 +425,21 @@ fn resolve_listen(raw: Option<&str>) -> Result<SocketAddr, ConfigError> {
         Some(text) => text
             .parse()
             .map_err(|_| ConfigError::InvalidListen(text.to_owned())),
+    }
+}
+
+/// Parse `[metrics] listen`. Without the table the listener is off; with the table and no
+/// `listen` it binds the loopback address on port 9090.
+fn resolve_metrics(raw: Option<RawMetrics>) -> Result<Option<SocketAddr>, ConfigError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let text = raw
+        .listen
+        .unwrap_or_else(|| DEFAULT_METRICS_ADDR.to_string());
+    match text.parse() {
+        Ok(addr) => Ok(Some(addr)),
+        Err(_) => Err(ConfigError::InvalidMetricsListen(text)),
     }
 }
 
@@ -685,6 +718,29 @@ mod tests {
     fn unknown_top_level_key_is_rejected() {
         assert!(matches!(
             parse("datadir = \"/x\"\n"),
+            Err(ConfigError::Parse(_))
+        ));
+    }
+
+    #[test]
+    fn metrics_is_off_unless_its_table_is_present() {
+        assert_eq!(parse("").unwrap().metrics, None);
+        assert_eq!(
+            parse("[metrics]\n").unwrap().metrics,
+            Some(DEFAULT_METRICS_ADDR)
+        );
+    }
+
+    #[test]
+    fn metrics_listen_must_be_a_socket_address() {
+        let config = parse("[metrics]\nlisten = \"127.0.0.1:9100\"\n").unwrap();
+        assert_eq!(config.metrics.map(|addr| addr.port()), Some(9100));
+        assert!(matches!(
+            parse("[metrics]\nlisten = \"localhost:9090\"\n"),
+            Err(ConfigError::InvalidMetricsListen(_))
+        ));
+        assert!(matches!(
+            parse("[metrics]\nport = 9090\n"),
             Err(ConfigError::Parse(_))
         ));
     }

@@ -94,6 +94,16 @@ pub(crate) enum Command {
     Key(KeyCommand),
     /// Sign a stored revision with the key in a file.
     Sign(SignArgs),
+    /// Check that a running server answers on /healthz. Exits 0 on 200, otherwise 1 with one line.
+    Healthcheck {
+        /// Base address of the server, as http or https. Without it, the listen address of the
+        /// configuration is asked.
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
+        /// Configuration file, as for `serve`.
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
 }
 
 /// Administration commands.
@@ -130,6 +140,23 @@ pub(crate) enum AdminCommand {
             value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_TOKEN_DAYS))
         )]
         days: u32,
+        /// Configuration file, as for `serve`.
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
+    /// Set the password of an account from a file, end its sessions and say what happened to its
+    /// API tokens. Works on the database directly and may run while the server runs.
+    ResetPassword {
+        /// Handle of the account.
+        #[arg(long, value_name = "HANDLE")]
+        handle: String,
+        /// File whose first line is the new password, readable only by its owner. `-` reads
+        /// standard input. The password is never given on the command line.
+        #[arg(long, value_name = "PATH")]
+        password_file: PathBuf,
+        /// Also delete the API tokens of the account. Without it they are kept.
+        #[arg(long)]
+        revoke_tokens: bool,
         /// Configuration file, as for `serve`.
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
@@ -358,18 +385,10 @@ pub(crate) async fn run() -> Result<()> {
     let Cli { global, command } = Cli::parse();
     match command {
         Command::Serve { config } => crate::commands::serve(config.as_deref()).await,
-        Command::Admin(AdminCommand::Bootstrap {
-            handle,
-            password_file,
-            config,
-        }) => crate::commands::bootstrap(config.as_deref(), &handle, &password_file).await,
-        Command::Admin(AdminCommand::Token {
-            handle,
-            name,
-            scopes,
-            days,
-            config,
-        }) => crate::commands::admin_token(config.as_deref(), &handle, &name, &scopes, days).await,
+        Command::Admin(admin) => run_admin(admin).await,
+        Command::Healthcheck { url, config } => {
+            crate::commands_admin::healthcheck(config.as_deref(), url.as_deref()).await
+        }
         Command::Version => {
             crate::commands::version();
             Ok(())
@@ -383,6 +402,38 @@ pub(crate) async fn run() -> Result<()> {
         Command::MigrateDb(args) => crate::commands_data::migrate_db(args).await,
         Command::Key(command) => crate::commands_keys::key(&global, command).await,
         Command::Sign(args) => crate::commands_keys::sign(&global, args).await,
+    }
+}
+
+/// Run one administration command.
+async fn run_admin(command: AdminCommand) -> Result<()> {
+    match command {
+        AdminCommand::Bootstrap {
+            handle,
+            password_file,
+            config,
+        } => crate::commands::bootstrap(config.as_deref(), &handle, &password_file).await,
+        AdminCommand::Token {
+            handle,
+            name,
+            scopes,
+            days,
+            config,
+        } => crate::commands::admin_token(config.as_deref(), &handle, &name, &scopes, days).await,
+        AdminCommand::ResetPassword {
+            handle,
+            password_file,
+            revoke_tokens,
+            config,
+        } => {
+            crate::commands_admin::reset_password_command(
+                config.as_deref(),
+                &handle,
+                &password_file,
+                revoke_tokens,
+            )
+            .await
+        }
     }
 }
 
@@ -442,6 +493,79 @@ mod tests {
     fn unknown_commands_are_rejected() {
         assert!(parse(&["push"]).is_err());
         assert!(parse(&["admin", "reset-password", "ada"]).is_err());
+    }
+
+    #[test]
+    fn reset_password_needs_a_handle_and_a_password_file() {
+        let Command::Admin(AdminCommand::ResetPassword {
+            handle,
+            password_file,
+            revoke_tokens,
+            config,
+        }) = parse(&[
+            "admin",
+            "reset-password",
+            "--handle",
+            "ada",
+            "--password-file",
+            "-",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("expected admin reset-password");
+        };
+        assert_eq!(handle, "ada");
+        assert_eq!(password_file, PathBuf::from("-"));
+        assert!(!revoke_tokens && config.is_none());
+        assert!(parse(&["admin", "reset-password", "--handle", "ada"]).is_err());
+        assert!(parse(&["admin", "reset-password", "--password-file", "/pw"]).is_err());
+    }
+
+    #[test]
+    fn reset_password_takes_the_revoke_flag_and_no_password_argument() {
+        let Command::Admin(AdminCommand::ResetPassword { revoke_tokens, .. }) = parse(&[
+            "admin",
+            "reset-password",
+            "--handle",
+            "ada",
+            "--password-file",
+            "/pw",
+            "--revoke-tokens",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("expected admin reset-password");
+        };
+        assert!(revoke_tokens);
+        assert!(parse(&[
+            "admin",
+            "reset-password",
+            "--handle",
+            "ada",
+            "--password-file",
+            "/pw",
+            "--password",
+            "x",
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn healthcheck_takes_an_optional_url_and_config() {
+        let Command::Healthcheck { url, config } = parse(&["healthcheck"]).unwrap().command else {
+            panic!("expected healthcheck");
+        };
+        assert!(url.is_none() && config.is_none());
+        let Command::Healthcheck { url, .. } =
+            parse(&["healthcheck", "--url", "http://127.0.0.1:8080"])
+                .unwrap()
+                .command
+        else {
+            panic!("expected healthcheck");
+        };
+        assert_eq!(url.as_deref(), Some("http://127.0.0.1:8080"));
     }
 
     #[test]

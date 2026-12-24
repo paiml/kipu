@@ -1,4 +1,4 @@
-.PHONY: wasm browser-test build test fmt fmt-check lint complexity satd gate cov deny tdg dead-code enforce fuzz hooks clean
+.PHONY: wasm browser-test build test fmt fmt-check lint complexity satd gate cov deny tdg dead-code enforce fuzz hooks package clean
 
 build:
 	cargo build --workspace --all-targets
@@ -67,6 +67,11 @@ wasm:
 # Run it in a container or CI image, not on a workstation.
 browser-test:
 	scripts/browser_upload_test.py --endpoint "$(ENDPOINT)" --handle "$(HANDLE)" --password "$(PASSWORD)"
+
+# Release archive in dist/: the binary built in the pinned builder image, the systemd unit, the
+# example configuration, LICENSE, NOTICE and SHA256SUMS. Publishes nothing.
+package:
+	scripts/package.sh
 
 # Pre-commit hooks. Needs a git repository: run `git init` first.
 hooks:

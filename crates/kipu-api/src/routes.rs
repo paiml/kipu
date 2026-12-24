@@ -38,10 +38,11 @@ const WRONG_TOKEN: &str = "That token is not valid. Copy it again from the serve
 const HANDLE_TAKEN: &str = "That handle is already taken.";
 const SETUP_FAILED: &str = "Setup could not be completed. Check the server log and try again.";
 
-/// The complete router. Layers run outermost first: the notices scope, security headers, then the
-/// setup gate, then authentication, so authentication never runs while the instance is locked.
-/// The notices scope is outside every layer, so that the footer also shows on the locked page and
-/// on the not-found answer.
+/// The complete router. Layers run outermost first: the request counter, the notices scope,
+/// security headers, then the setup gate, then authentication, so authentication never runs while
+/// the instance is locked. The notices scope is outside every layer below it, so that the footer
+/// also shows on the locked page and on the not-found answer. The request counter is outside all
+/// of them, so that it counts every answer.
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(crate::explore::home))
@@ -96,6 +97,10 @@ pub fn router(state: AppState) -> Router {
         .layer(from_fn_with_state(state.clone(), setup_gate))
         .layer(from_fn(security_headers))
         .layer(from_fn_with_state(state.clone(), notices_scope))
+        .layer(from_fn_with_state(
+            state.clone(),
+            crate::metrics::count_requests,
+        ))
         .with_state(state)
 }
 

@@ -9,7 +9,7 @@ use super::admin::COUNT_ADMINS;
 use super::privacy::{not_erased, END_UPLOADS};
 use super::store::stored_id;
 use super::{begin_write, Conn, Store};
-use crate::access::{AccessStore, HeldGrant, SuspendedBy, Suspension};
+use crate::access::{AccessStore, HeldGrant, PasswordReset, SuspendedBy, Suspension};
 use crate::{Account, AccountState, Result};
 
 // An administrator's suspension replaces one of the service, and never the other way round.
@@ -18,10 +18,14 @@ const SUSPEND: &str = "UPDATE accounts SET state = 'suspended', suspended_by = $
      AND suspended_by = 'service'))";
 const RESTORE: &str = "UPDATE accounts SET state = 'active', suspended_by = NULL \
      WHERE id = $1 AND state = 'suspended' AND ($2 = '' OR suspended_by = $2)";
+const END_SESSIONS: &str = "DELETE FROM sessions WHERE account_id = $1";
+const END_TOKENS: &str = "DELETE FROM tokens WHERE owner_id = $1";
+const SET_PASSWORD: &str = "UPDATE accounts SET password_hash = $1 WHERE id = $2";
+const COUNT_TOKENS: &str = "SELECT COUNT(*) FROM tokens WHERE owner_id = $1 AND expires_at > $2";
 /// Statements that end what an account can reach now. Each takes the account id.
 const END_ACCESS: [&str; 3] = [
-    "DELETE FROM sessions WHERE account_id = $1",
-    "DELETE FROM tokens WHERE owner_id = $1",
+    END_SESSIONS,
+    END_TOKENS,
     "DELETE FROM refresh_grants WHERE EXISTS (SELECT 1 FROM identities i \
      WHERE i.account_id = $1 AND i.issuer = refresh_grants.issuer \
      AND i.subject = refresh_grants.subject)",
@@ -96,6 +100,45 @@ impl AccessStore for Store {
         let outcome = suspend(&mut tx, &id.to_string(), SuspendedBy::Admin, at).await?;
         tx.commit().await?;
         Ok(outcome)
+    }
+
+    async fn reset_password(
+        &self,
+        id: EntityId,
+        hash: &str,
+        delete_tokens: bool,
+        at: &str,
+    ) -> Result<Option<PasswordReset>> {
+        let id = id.to_string();
+        let mut tx = begin_write(&self.pool).await?;
+        if not_erased(&mut tx, &id).await?.is_none() {
+            return Ok(None);
+        }
+        sqlx::query(SET_PASSWORD)
+            .bind(hash)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        let sessions = sqlx::query(END_SESSIONS)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        let mut tokens = 0;
+        if delete_tokens {
+            let done = sqlx::query(END_TOKENS).bind(&id).execute(&mut *tx).await?;
+            tokens = done.rows_affected();
+        }
+        let left: i64 = sqlx::query_scalar(COUNT_TOKENS)
+            .bind(&id)
+            .bind(at)
+            .fetch_one(&mut *tx)
+            .await?;
+        tx.commit().await?;
+        Ok(Some(PasswordReset {
+            sessions: sessions.rows_affected(),
+            tokens,
+            tokens_left: u64::try_from(left).unwrap_or(0),
+        }))
     }
 
     async fn restore_account(
