@@ -14,6 +14,7 @@ use ring::{digest, hmac};
 use serde::{Deserialize, Serialize};
 
 use crate::csrf::random_bytes;
+use crate::oidc_provider::OFFLINE_SCOPE;
 use crate::oidc_settings::OidcConfig;
 
 /// Name of the cookie that carries a sign-in attempt.
@@ -168,15 +169,20 @@ pub(crate) fn from_headers(headers: &HeaderMap) -> Option<String> {
 }
 
 /// The address to send the person to. The query parameters that `endpoint` already has are kept,
-/// and the parameters of an authorization request are added with their values escaped.
+/// and the parameters of an authorization request are added with their values escaped. With
+/// `refresh` the scope for a refresh token is among them.
 #[must_use]
 pub(crate) fn authorization_url(
     endpoint: Url,
     config: &OidcConfig,
     flow: &Flow,
     redirect_uri: &str,
+    refresh: bool,
 ) -> String {
-    let scope = config.scopes.join(" ");
+    let mut scope = config.scopes.join(" ");
+    if refresh && !config.scopes.iter().any(|scope| scope == OFFLINE_SCOPE) {
+        scope = format!("{scope} {OFFLINE_SCOPE}");
+    }
     let challenge = flow.challenge();
     let mut url = endpoint;
     url.query_pairs_mut()

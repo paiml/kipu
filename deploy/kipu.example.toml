@@ -121,6 +121,8 @@ root = "/var/lib/kipu"
 # scopes = ["openid", "profile", "email", "groups"]
 # The claim that lists a person's groups. A dot reaches into an object: "realm_access.roles".
 # groups_claim = "groups"
+# Minutes between two checks that people still have access, 1 to 720. Default 5.
+# check_minutes = 5
 # PEM file of a private certificate authority.
 # ca_file = "/etc/kipu/id-ca.pem"
 # [oidc.groups]

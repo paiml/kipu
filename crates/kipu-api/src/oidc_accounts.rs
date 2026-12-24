@@ -6,7 +6,8 @@ use std::collections::BTreeSet;
 
 use kipu_core::{timestamp, EntityId};
 use kipu_meta::{
-    Account, AccountState, MappedTeam, MetaError, NewAccount, NewIdentity, TeamSync, Unlinked,
+    Account, AccountState, MappedTeam, MetaError, NewAccount, NewIdentity, SuspendedBy, TeamSync,
+    Unlinked,
 };
 use serde_json::json;
 
@@ -45,12 +46,12 @@ pub(crate) async fn enter(state: &AppState, person: &Person) -> Result<Entry, Me
         .get_identity(&person.issuer, &person.subject)
         .await?
     {
-        return open(state, config, person, identity.account_id).await;
+        return open(state, person, identity.account_id).await;
     }
     if config.accounts == NewPeople::Existing {
         return Ok(Entry::NoAccount);
     }
-    create(state, config, person).await
+    create(state, person).await
 }
 
 /// Let the identity of `person` open `account`. Linked only when that identity opens no account
@@ -91,19 +92,37 @@ pub(crate) async fn unlink(
 }
 
 /// The entry of an identity that already opens the account `account_id`.
-async fn open(
-    state: &AppState,
-    config: &OidcConfig,
-    person: &Person,
-    account_id: EntityId,
-) -> Result<Entry, MetaError> {
+async fn open(state: &AppState, person: &Person, account_id: EntityId) -> Result<Entry, MetaError> {
     let Some(account) = state.meta.get_account(account_id).await? else {
         return Ok(Entry::Closed);
     };
-    match entry_for(account) {
-        Entry::Account(account) => admit(state, config, person, account).await,
+    match entry_for(readmit(state, account).await?) {
+        Entry::Account(account) => admit(state, person, account).await,
         closed => Ok(closed),
     }
+}
+
+/// The account, active again when only the service had cut it off: the service vouches for the
+/// person now. A suspension by an administrator stays.
+async fn readmit(state: &AppState, account: Account) -> Result<Account, MetaError> {
+    if account.state != AccountState::Suspended {
+        return Ok(account);
+    }
+    let now = timestamp::now_rfc3339();
+    let lifted = state
+        .meta
+        .restore_account(account.id, Some(SuspendedBy::Service), &now)
+        .await?;
+    if !lifted {
+        return Ok(account);
+    }
+    let actor = account.id.to_string();
+    let detail = json!({"by": "sign-in service"}).to_string();
+    audit(state, &actor, "account.readmit", actor.clone(), detail).await?;
+    Ok(Account {
+        state: AccountState::Active,
+        ..account
+    })
 }
 
 /// The account when it may sign in, otherwise `Closed`.
@@ -117,48 +136,40 @@ pub(crate) fn entry_for(account: Account) -> Entry {
 
 /// Make an account for a new identity, trying the handles in turn. When another request linked
 /// the identity meanwhile, its account is the answer.
-async fn create(
-    state: &AppState,
-    config: &OidcConfig,
-    person: &Person,
-) -> Result<Entry, MetaError> {
-    let base = base_handle(person);
-    for candidate in candidates(&base) {
-        let Ok(handle) = validate_handle(&candidate) else {
-            continue;
-        };
-        let new = NewAccount {
-            display_name: person.name.clone().unwrap_or_else(|| handle.clone()),
-            email: person.email.clone().unwrap_or_default(),
-            handle: handle.clone(),
-            password_hash: String::new(),
-            instance_admin: false,
-        };
-        let at = timestamp::now_rfc3339();
-        match state
-            .meta
-            .create_linked_account(new, identity(person), &at)
-            .await
-        {
-            Ok(account) => {
-                record_creation(state, &account).await?;
-                return admit(state, config, person, account).await;
-            }
-            Err(MetaError::NameTaken) => {
-                if let Some(linked) = state
-                    .meta
-                    .get_identity(&person.issuer, &person.subject)
-                    .await?
-                {
-                    return open(state, config, person, linked.account_id).await;
-                }
-            }
-            Err(err) => return Err(err),
+async fn create(state: &AppState, person: &Person) -> Result<Entry, MetaError> {
+    let handles = candidates(&base_handle(person));
+    for handle in handles.iter().filter_map(|name| validate_handle(name).ok()) {
+        match create_as(state, person, handle).await {
+            Err(MetaError::NameTaken) => {}
+            made => return made,
+        }
+        let meta = &state.meta;
+        let linked = meta.get_identity(&person.issuer, &person.subject).await?;
+        if let Some(linked) = linked {
+            return open(state, person, linked.account_id).await;
         }
     }
     Err(MetaError::Invalid(
         "no free handle is left for this sign-in".to_owned(),
     ))
+}
+
+/// Make the account under one handle. `NameTaken` when the handle or the identity is in use.
+async fn create_as(state: &AppState, person: &Person, handle: String) -> Result<Entry, MetaError> {
+    let new = NewAccount {
+        display_name: person.name.clone().unwrap_or_else(|| handle.clone()),
+        email: person.email.clone().unwrap_or_default(),
+        handle,
+        password_hash: String::new(),
+        instance_admin: false,
+    };
+    let at = timestamp::now_rfc3339();
+    let account = state
+        .meta
+        .create_linked_account(new, identity(person), &at)
+        .await?;
+    record_creation(state, &account).await?;
+    admit(state, person, account).await
 }
 
 /// Record that an account was made by a sign-in of the service. The record holds no personal data.
@@ -170,21 +181,35 @@ async fn record_creation(state: &AppState, account: &Account) -> Result<(), Meta
 
 /// Record the sign-in of the identity and bring the teams up to date. A failed sync refuses the
 /// sign-in, because the memberships would be stale.
-async fn admit(
-    state: &AppState,
-    config: &OidcConfig,
-    person: &Person,
-    account: Account,
-) -> Result<Entry, MetaError> {
+async fn admit(state: &AppState, person: &Person, account: Account) -> Result<Entry, MetaError> {
     let now = timestamp::now_rfc3339();
     state
         .meta
         .touch_identity(&person.issuer, &person.subject, &label(person), &now)
         .await?;
-    if config.groups_claim.is_some() {
-        sync_groups(state, config, person, &account).await?;
+    for team in follow_groups(state, person, account.id).await? {
+        tracing::warn!(
+            org = %team.org,
+            team = %team.team,
+            "a group of the sign-in service maps to a team that does not exist"
+        );
     }
     Ok(Entry::Account(account))
+}
+
+/// Bring the teams of `account` up to date with the groups of `person`, when groups are configured.
+/// The answer lists the wanted teams that do not exist.
+pub(crate) async fn follow_groups(
+    state: &AppState,
+    person: &Person,
+    account: EntityId,
+) -> Result<Vec<MappedTeam>, MetaError> {
+    match state.config.oidc.as_ref() {
+        Some(config) if config.groups_claim.is_some() => {
+            sync_groups(state, config, person, account).await
+        }
+        _ => Ok(Vec::new()),
+    }
 }
 
 /// Make the teams of `account` follow the groups of `person`, and audit the change when there is one.
@@ -192,23 +217,16 @@ async fn sync_groups(
     state: &AppState,
     config: &OidcConfig,
     person: &Person,
-    account: &Account,
-) -> Result<(), MetaError> {
+    account: EntityId,
+) -> Result<Vec<MappedTeam>, MetaError> {
     let wanted = wanted_teams(config, &person.groups);
-    let sync = state.meta.sync_teams(account.id, &wanted).await?;
-    for team in &sync.unknown {
-        tracing::warn!(
-            org = %team.org,
-            team = %team.team,
-            "a group of the sign-in service maps to a team that does not exist"
-        );
-    }
+    let sync = state.meta.sync_teams(account, &wanted).await?;
     if sync.changed() {
-        let actor = account.id.to_string();
+        let actor = account.to_string();
         let detail = teams_detail(&sync);
         audit(state, &actor, "teams.sync", actor.clone(), detail).await?;
     }
-    Ok(())
+    Ok(sync.unknown)
 }
 
 /// The identity of `person` as the store records it.

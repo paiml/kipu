@@ -18,6 +18,7 @@ use kipu_meta::{Account, AccountGrants, AccountState, MetaError, Token};
 use kipu_web::layout::Viewer;
 
 use crate::http::{accepts_html, respond_problem, see_other_with_cookies, wants_json};
+use crate::oidc_checks;
 use crate::problem::{Problem, ProblemKind};
 use crate::session;
 use crate::state::AppState;
@@ -216,13 +217,25 @@ fn token_hash(token: &str) -> String {
     Digest::sha256_of(token.as_bytes()).hex()
 }
 
-/// The active account that owns a token. An owner that is not an account id, or an account that
-/// is not active, yields `None`.
+/// The account that owns a token. An owner that is not an account id, or an account without
+/// access, yields `None`.
 async fn token_owner(state: &AppState, token: &Token) -> Result<Option<Account>, MetaError> {
     let Ok(owner) = EntityId::parse_as(IdKind::Account, &token.owner_id) else {
         return Ok(None);
     };
-    Ok(state.meta.get_account(owner).await?.filter(is_active))
+    with_access(state, state.meta.get_account(owner).await?).await
+}
+
+/// The account when it is active and, for somebody of the sign-in service, when the service
+/// vouched for them in the last day.
+async fn with_access(
+    state: &AppState,
+    account: Option<Account>,
+) -> Result<Option<Account>, MetaError> {
+    match account.filter(is_active) {
+        Some(account) if !oidc_checks::has_lapsed(state, &account).await? => Ok(Some(account)),
+        _ => Ok(None),
+    }
 }
 
 /// Note that a token was used. A failure to record it does not refuse the request.
@@ -244,12 +257,8 @@ async fn session_auth(state: &AppState, now: &str, headers: &HeaderMap) -> Resul
     else {
         return Ok(Auth(None));
     };
-    let account = state
-        .meta
-        .get_account(stored.account_id)
-        .await?
-        .filter(is_active);
-    let Some(account) = account else {
+    let account = state.meta.get_account(stored.account_id).await?;
+    let Some(account) = with_access(state, account).await? else {
         return Ok(Auth(None));
     };
     let grants = state.meta.account_grants(account.id).await?;

@@ -14,16 +14,17 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Extension, Router};
 use kipu_core::EntityId;
-use kipu_meta::{Account, MetaError, NewAccount};
+use kipu_meta::{Account, AccountState, MetaError, NewAccount};
 use kipu_web::account::FormNotice;
 use kipu_web::admin::{
     audit_page, overview_page, users_page, AuditRow, ExternalSignInView, NewUserValues,
-    RetentionView, StatsView, UserRow,
+    RetentionView, Standing, StatsView, UserRow,
 };
 use kipu_web::dates::human_date;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::admin_access::change_access;
 use crate::admin_data_pages::{data_page, erase_data, export_data};
 use crate::admin_roles::change_role;
 use crate::auth::{Auth, Principal};
@@ -57,6 +58,7 @@ pub fn routes() -> Router<AppState> {
         .route("/admin", get(overview))
         .route("/admin/users", get(users).post(add_user))
         .route("/admin/users/{handle}/admin", post(change_role))
+        .route("/admin/users/{handle}/access", post(change_access))
         .route("/admin/users/{handle}/data", get(data_page))
         .route("/admin/users/{handle}/data/export", get(export_data))
         .route("/admin/users/{handle}/data/erase", post(erase_data))
@@ -147,6 +149,7 @@ fn retention_view(config: &Config) -> RetentionView<'_> {
 pub(crate) struct UsersQuery {
     added: Option<String>,
     changed: Option<String>,
+    access: Option<String>,
     erased: Option<String>,
 }
 
@@ -193,6 +196,17 @@ fn flash_of(query: &UsersQuery, accounts: &[Account]) -> Option<String> {
     if let Some(account) = find(&query.added) {
         return Some(format!("User {} was added.", account.handle));
     }
+    if let Some(account) = find(&query.access) {
+        let suspended = account.state == AccountState::Suspended;
+        return Some(if suspended {
+            format!(
+                "{} is suspended. Their sessions and API tokens are deleted.",
+                account.handle
+            )
+        } else {
+            format!("{} can log in again.", account.handle)
+        });
+    }
     let account = find(&query.changed)?;
     Some(if account.instance_admin {
         format!("{} is now an administrator.", account.handle)
@@ -223,7 +237,11 @@ pub(crate) fn users_response(
             admin: account.instance_admin,
             created,
             is_self: account.id == principal.account.id,
-            erased: account.state == kipu_meta::AccountState::Erased,
+            standing: match account.state {
+                AccountState::Active => Standing::Active,
+                AccountState::Suspended => Standing::Suspended,
+                AccountState::Erased => Standing::Erased,
+            },
         })
         .collect();
     let (csrf, set_cookie) = csrf::csrf_for_page(headers);

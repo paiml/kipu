@@ -98,44 +98,39 @@ async fn export_download(
 /// `POST /settings/privacy/erase`: checks the password and the typed handle, then erases the
 /// account. Wrong values answer 422 with the page. A blocker answers 409 with the blockers.
 async fn erase_submit(post: BrowserPost) -> Response {
-    let (key, now) = match password_attempt(&post) {
+    let attempt = match password_attempt(&post) {
         Ok(attempt) => attempt,
         Err(response) => return response,
     };
-    let (state, principal, fields) = (post.state, post.principal, post.fields);
-    let (uri, headers) = (post.uri, post.headers);
-    let blockers = match state.meta.erase_blockers(principal.account.id).await {
-        Ok(blockers) => blockers,
-        Err(err) => return store_failure(&state, &uri, &headers, &err),
-    };
-    if !blockers.is_empty() {
-        return blocked_response(&principal, &headers, &blockers);
+    match erase_own(&post, attempt).await {
+        Ok(response) => response,
+        Err(err) => store_failure(&post.state, &post.uri, &post.headers, &err),
     }
-    let errors = match form_errors(&state, &principal, &headers, &fields, (key.as_str(), now)).await
-    {
-        Ok(errors) => errors,
-        Err(err) => return store_failure(&state, &uri, &headers, &err),
-    };
+}
+
+/// Erase the account of the form's sender, or show what stands in the way.
+async fn erase_own(post: &BrowserPost, (key, now): (String, u64)) -> Result<Response, MetaError> {
+    let (state, principal, headers) = (&post.state, &post.principal, &post.headers);
+    let id = principal.account.id;
+    let blockers = state.meta.erase_blockers(id).await?;
+    if !blockers.is_empty() {
+        return Ok(blocked_response(principal, headers, &blockers));
+    }
+    let errors = form_errors(state, principal, headers, &post.fields, (&key, now)).await?;
     if !errors.is_empty() {
         let shown = Shown {
             blockers: &[],
             errors: &errors,
-            typed: fields.get(HANDLE_FIELD).unwrap_or_default(),
+            typed: post.fields.get(HANDLE_FIELD).unwrap_or_default(),
         };
-        return own_response(
-            &principal,
-            &headers,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            &shown,
-        );
+        let status = StatusCode::UNPROCESSABLE_ENTITY;
+        return Ok(own_response(principal, headers, status, &shown));
     }
-    let actor = principal.account.id.to_string();
-    match erase(&state, principal.account.id, &actor).await {
-        Ok(EraseOutcome::Erased(_)) => erased_response(&state),
-        Ok(EraseOutcome::Blocked(blockers)) => blocked_response(&principal, &headers, &blockers),
-        Ok(EraseOutcome::NotFound) => page_not_found(&state, &uri, &headers, GONE_DETAIL),
-        Err(err) => store_failure(&state, &uri, &headers, &err),
-    }
+    Ok(match erase(state, id, &id.to_string()).await? {
+        EraseOutcome::Erased(_) => erased_response(state),
+        EraseOutcome::Blocked(blockers) => blocked_response(principal, headers, &blockers),
+        EraseOutcome::NotFound => page_not_found(state, &post.uri, headers, GONE_DETAIL),
+    })
 }
 
 /// The field errors of the erase form. An account with a password must give the current one; an

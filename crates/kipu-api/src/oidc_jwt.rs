@@ -58,8 +58,9 @@ pub(crate) struct Expected<'a> {
     pub issuer: &'a str,
     /// The client identifier that the token must name as its audience.
     pub client_id: &'a str,
-    /// The nonce sent with the sign-in request.
-    pub nonce: &'a str,
+    /// The nonce sent with the sign-in request, or `None` for a token that no request of a
+    /// browser asked for.
+    pub nonce: Option<&'a str>,
     /// The current time, in seconds since the Unix epoch.
     pub now: i64,
 }
@@ -388,8 +389,10 @@ fn check_claims(claims: &Claims, expected: &Expected<'_>) -> Result<(), TokenFau
     }
     check_audience(claims, expected.client_id)?;
     check_times(claims, expected.now)?;
-    if !constant_eq(expected.nonce, text_claim(claims, "nonce")?) {
-        return Err(TokenFault::Claims("nonce"));
+    if let Some(nonce) = expected.nonce {
+        if !constant_eq(nonce, text_claim(claims, "nonce")?) {
+            return Err(TokenFault::Claims("nonce"));
+        }
     }
     check_subject(claims)
 }

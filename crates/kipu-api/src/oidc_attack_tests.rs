@@ -41,7 +41,7 @@ const ISSUER_ELSEWHERE: &str = "https://other.example";
 
 /// A fixture whose `[oidc]` table is the one of `mock`, changed by `adjust`, with `ada` as
 /// administrator.
-async fn service(mock: &Mock, adjust: impl FnOnce(&mut OidcConfig)) -> Fixture {
+pub(crate) async fn service(mock: &Mock, adjust: impl FnOnce(&mut OidcConfig)) -> Fixture {
     let mut oidc = mock.config();
     adjust(&mut oidc);
     let fx = fixture_with_config(move |config| config.oidc = Some(oidc)).await;
@@ -50,7 +50,7 @@ async fn service(mock: &Mock, adjust: impl FnOnce(&mut OidcConfig)) -> Fixture {
 }
 
 /// Map the group `Staff` of the service to the team `acme/staff`, read from the claim `claim`.
-fn staff_group(oidc: &mut OidcConfig, claim: &str) {
+pub(crate) fn staff_group(oidc: &mut OidcConfig, claim: &str) {
     oidc.accounts = NewPeople::Create;
     oidc.groups_claim = Some(claim.to_owned());
     let team = MappedTeam {
@@ -61,7 +61,7 @@ fn staff_group(oidc: &mut OidcConfig, claim: &str) {
 }
 
 /// Sign in through the service from a browser with no session, as the person with `claims`.
-async fn sign_in_as(fx: &Fixture, mock: &Mock, claims: Value) -> Response {
+pub(crate) async fn sign_in_as(fx: &Fixture, mock: &Mock, claims: Value) -> Response {
     let (flow, address) = start_flow(fx, "/").await;
     let query = query_for(mock, &address, claims);
     callback(fx, Some(&format!("kipu_oidc={flow}")), &query).await
@@ -69,7 +69,12 @@ async fn sign_in_as(fx: &Fixture, mock: &Mock, claims: Value) -> Response {
 
 /// Link the account of `browser` to the person with `claims`, as the person would, and return the
 /// callback's answer.
-async fn link_as(fx: &Fixture, mock: &Mock, browser: &Browser, claims: Value) -> Response {
+pub(crate) async fn link_as(
+    fx: &Fixture,
+    mock: &Mock,
+    browser: &Browser,
+    claims: Value,
+) -> Response {
     let asked = post(
         fx,
         browser,
@@ -85,7 +90,7 @@ async fn link_as(fx: &Fixture, mock: &Mock, browser: &Browser, claims: Value) ->
 }
 
 /// The account that the identity of `subject` at `issuer` opens, if any.
-async fn opened_by(fx: &Fixture, issuer: &str, subject: &str) -> Option<Account> {
+pub(crate) async fn opened_by(fx: &Fixture, issuer: &str, subject: &str) -> Option<Account> {
     let identity = fx.state.meta.get_identity(issuer, subject).await.unwrap()?;
     fx.state
         .meta
@@ -95,7 +100,7 @@ async fn opened_by(fx: &Fixture, issuer: &str, subject: &str) -> Option<Account>
 }
 
 /// Whether a team lists the account with `handle` as a member.
-async fn team_has(fx: &Fixture, team: &Team, handle: &str) -> bool {
+pub(crate) async fn team_has(fx: &Fixture, team: &Team, handle: &str) -> bool {
     fx.state
         .meta
         .list_team_members(team.id)
@@ -106,7 +111,7 @@ async fn team_has(fx: &Fixture, team: &Team, handle: &str) -> bool {
 }
 
 /// An organization `acme` owned by `ada`, with the teams `staff` and `research`.
-async fn acme(fx: &Fixture) -> (Team, Team) {
+pub(crate) async fn acme(fx: &Fixture) -> (Team, Team) {
     let owner = account_id(fx, "ada").await;
     let org = fx
         .state
@@ -132,7 +137,7 @@ async fn make_account(fx: &Fixture, handle: &str) -> Account {
 }
 
 /// The answer of the login form for `handle` and `password`, from a browser with no session.
-async fn password_login(fx: &Fixture, handle: &str, password: &str) -> Response {
+pub(crate) async fn password_login(fx: &Fixture, handle: &str, password: &str) -> Response {
     let page = send(&fx.app, get("/login", Some(HTML))).await;
     let csrf = cookie_of(&page).unwrap();
     let request = Request::builder()

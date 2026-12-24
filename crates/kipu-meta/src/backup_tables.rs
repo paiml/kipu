@@ -81,6 +81,7 @@ pub(crate) const TABLES: &[Table] = &[
             text("state"),
             text("created_at"),
             integer("instance_admin"),
+            text("suspended_by"),
         ],
         key: &["id"],
     },
@@ -122,6 +123,7 @@ pub(crate) const TABLES: &[Table] = &[
             text("label"),
             text("linked_at"),
             text("last_used_at"),
+            text("confirmed_at"),
         ],
         key: &["issuer", "subject"],
     },
@@ -307,6 +309,10 @@ pub(crate) const TABLES: &[Table] = &[
 /// Tables that a backup leaves out, each with the reason. The reasons are shown to nobody; they
 /// document why the list is what it is.
 pub(crate) const LEFT_OUT: &[(&str, &str)] = &[
+    (
+        "refresh_grants",
+        "refresh tokens of a sign-in service are secrets, and a new sign-in brings one",
+    ),
     (
         "sessions",
         "web sign-ins belong to the server that issued them",

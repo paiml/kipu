@@ -47,12 +47,13 @@ const NEW_NAMESPACE: &str =
     "INSERT INTO namespaces (handle, kind, owner_id) VALUES ($1, 'account', $2)";
 const DELETE_NAMESPACE: &str = "DELETE FROM namespaces WHERE handle = $1";
 const ERASE_ACCOUNT: &str = "UPDATE accounts SET handle = $1, display_name = $1, email = '', \
-     password_hash = '', totp_secret = NULL, instance_admin = 0, state = 'erased' WHERE id = $2";
+     password_hash = '', totp_secret = NULL, instance_admin = 0, state = 'erased', \
+     suspended_by = NULL WHERE id = $2";
 const REVOKE_KEYS: &str = "UPDATE signing_keys SET name = '', \
      revoked_at = COALESCE(revoked_at, $1) WHERE owner_kind = 'account' AND owner_id = $2";
 const RENAME_IN_JOBS: &str = "UPDATE jobs SET started_by = $1 WHERE started_by = $2";
 // The upload cleanup removes a session, and what was staged for it, once it has expired.
-const END_UPLOADS: &str =
+pub(super) const END_UPLOADS: &str =
     "UPDATE upload_sessions SET expires_at = $1 WHERE account_id = $2 AND state = 'open'";
 // Tokens of other people can be limited to the old handle. They must neither keep the name nor
 // apply to whoever takes the handle next. An emptied list would mean no limit at all.
@@ -116,7 +117,7 @@ fn authored(row: &DbRow) -> Result<AuthoredRevision> {
 }
 
 /// The account, unless it does not exist or was erased before.
-async fn erasable(conn: &mut Conn, id: &str) -> Result<Option<Account>> {
+pub(super) async fn not_erased(conn: &mut Conn, id: &str) -> Result<Option<Account>> {
     let row = sqlx::query(ACCOUNT_BY_ID)
         .bind(id)
         .fetch_optional(&mut *conn)
@@ -221,7 +222,7 @@ async fn rename(conn: &mut Conn, account: &Account, pseudonym: &str) -> Result<(
 
 async fn erase(conn: &mut Conn, id: EntityId, at: &str) -> Result<EraseOutcome> {
     let text = id.to_string();
-    let Some(account) = erasable(conn, &text).await? else {
+    let Some(account) = not_erased(conn, &text).await? else {
         return Ok(EraseOutcome::NotFound);
     };
     let blocked = blockers(conn, &account).await?;
@@ -275,7 +276,7 @@ impl PrivacyStore for Store {
 
     async fn erase_blockers(&self, id: EntityId) -> Result<Vec<EraseBlocker>> {
         let mut conn = self.pool.acquire().await?;
-        match erasable(&mut conn, &id.to_string()).await? {
+        match not_erased(&mut conn, &id.to_string()).await? {
             Some(account) => blockers(&mut conn, &account).await,
             None => Ok(Vec::new()),
         }

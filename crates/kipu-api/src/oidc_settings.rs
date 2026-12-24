@@ -24,6 +24,10 @@ const NAME_RULE: &str = "1 to 40 characters without line breaks";
 const SCOPES_RULE: &str = "a list of scope names that holds openid";
 const CA_RULE: &str = "an absolute path to a PEM file";
 const CLAIM_RULE: &str = "the name of the claim that lists the groups";
+const CHECK_RULE: &str = "a number of minutes from 1 to 720";
+const DEFAULT_CHECK: u16 = 5;
+// At most half of the day after which access lapses.
+const CHECK_RANGE: std::ops::RangeInclusive<u16> = 1..=720;
 const GROUPS_RULE: &str =
     "a table of group = \"organization/team\", together with oidc.groups_claim";
 
@@ -57,6 +61,8 @@ pub struct OidcConfig {
     pub groups_claim: Option<String>,
     /// Teams by group.
     pub groups: BTreeMap<String, MappedTeam>,
+    /// Minutes between two checks that the people let in still have access.
+    pub check_minutes: u16,
     /// Extra certificate authority to trust for the service, as a PEM file.
     pub ca_file: Option<PathBuf>,
 }
@@ -75,6 +81,7 @@ pub(crate) struct RawOidc {
     groups_claim: Option<String>,
     #[serde(default)]
     groups: BTreeMap<String, String>,
+    check_minutes: Option<u16>,
     ca_file: Option<PathBuf>,
 }
 
@@ -108,6 +115,7 @@ pub(crate) fn resolve_oidc(raw: RawOidc) -> Result<OidcConfig, ConfigError> {
         .groups_claim
         .as_deref()
         .is_none_or(|claim| is_word(claim, 200));
+    let check_minutes = raw.check_minutes.unwrap_or(DEFAULT_CHECK);
     let groups = resolve_groups(raw.groups, raw.groups_claim.is_some())?;
     Ok(OidcConfig {
         issuer: accept(issuer_ok, raw.issuer, "issuer", ISSUER_RULE)?,
@@ -124,6 +132,12 @@ pub(crate) fn resolve_oidc(raw: RawOidc) -> Result<OidcConfig, ConfigError> {
         accounts: raw.accounts,
         groups_claim: accept(claim_ok, raw.groups_claim, "groups_claim", CLAIM_RULE)?,
         groups,
+        check_minutes: accept(
+            CHECK_RANGE.contains(&check_minutes),
+            check_minutes,
+            "check_minutes",
+            CHECK_RULE,
+        )?,
         ca_file: accept(ca_ok, raw.ca_file, "ca_file", CA_RULE)?,
     })
 }
@@ -184,6 +198,7 @@ mod tests {
         assert_eq!(config.accounts, NewPeople::Existing);
         assert_eq!(config.scopes, ["openid", "profile", "email"]);
         assert_eq!(config.name, "single sign-on");
+        assert_eq!(config.check_minutes, 5);
         assert!(config.groups.is_empty() && config.ca_file.is_none());
         assert!(Config::from_toml_str("").unwrap().oidc.is_none());
     }
@@ -221,6 +236,8 @@ mod tests {
                 "groups_claim = \"g\"\n[oidc.groups]\na = \"acme/x/y\"",
                 "oidc.groups",
             ),
+            ("check_minutes = 0", "oidc.check_minutes"),
+            ("check_minutes = 721", "oidc.check_minutes"),
             ("surprise = 1", "surprise"),
         ];
         for (extra, key) in cases {

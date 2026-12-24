@@ -130,6 +130,8 @@ struct Book {
     advertised: Vec<String>,
     codes: HashMap<String, Issued>,
     tokens: HashMap<String, Value>,
+    /// The claims of the person that each refresh token stands for.
+    grants: HashMap<String, Value>,
     answers: HashMap<Route, Answer>,
     hits: HashMap<Route, usize>,
     last_token: Option<TokenRequest>,
@@ -167,6 +169,7 @@ impl Shared {
             "id_token_signing_alg_values_supported": ["RS256", "ES256"],
             "response_types_supported": ["code"],
             "subject_types_supported": ["public"],
+            "scopes_supported": ["openid", "profile", "email", "offline_access"],
         })
     }
 
@@ -181,15 +184,23 @@ impl Shared {
         let request = token_request(headers, fields);
         let mut book = self.book();
         book.last_token = Some(request.clone());
-        if request.grant_type != "authorization_code" {
-            return error_reply(StatusCode::BAD_REQUEST, "unsupported_grant_type");
-        }
         if request.client_id != self.client_id || request.client_secret != self.client_secret {
             return error_reply(StatusCode::UNAUTHORIZED, "invalid_client");
         }
-        let Some(issued) = book.codes.remove(&request.code) else {
+        let issued = match request.grant_type.as_str() {
+            "authorization_code" => book.codes.remove(&request.code),
+            "refresh_token" => {
+                let grant = fields.get("refresh_token").map_or("", String::as_str);
+                let claims = book.grants.remove(grant);
+                claims.map(|claims| self.issue_again(&book, claims))
+            }
+            _ => return error_reply(StatusCode::BAD_REQUEST, "unsupported_grant_type"),
+        };
+        let Some(issued) = issued else {
             return error_reply(StatusCode::BAD_REQUEST, "invalid_grant");
         };
+        let refresh = random_token(16);
+        book.grants.insert(refresh.clone(), issued.userinfo.clone());
         let access = random_token(16);
         book.tokens.insert(access.clone(), issued.userinfo);
         Json(json!({
@@ -197,8 +208,25 @@ impl Shared {
             "token_type": "Bearer",
             "expires_in": ID_TOKEN_LIFETIME,
             "id_token": issued.id_token,
+            "refresh_token": refresh,
         }))
         .into_response()
+    }
+
+    /// A new ID token for a refresh token. It carries no nonce, since no browser asked for it.
+    fn issue_again(&self, book: &Book, mut claims: Value) -> Issued {
+        claims["nonce"] = Value::Null;
+        let id = Value::Object(id_claims(&self.issuer, &self.client_id, "", claims));
+        let id_token = book
+            .signers
+            .iter()
+            .find(|signer| signer.alg == Alg::Rs256)
+            .map(|signer| sign_jwt(signer, &id))
+            .unwrap_or_default();
+        Issued {
+            id_token,
+            userinfo: id,
+        }
     }
 
     fn userinfo_reply(&self, headers: &HeaderMap) -> Response {
@@ -502,6 +530,7 @@ impl Mock {
             issuer: self.issuer().to_owned(),
             client_id: self.shared.client_id.clone(),
             client_secret: CredentialRef::File(self.secret.path().to_path_buf()),
+            check_minutes: 5,
             name: "Test service".to_owned(),
             scopes: vec!["openid".into(), "profile".into(), "email".into()],
             accounts: NewPeople::Existing,
@@ -558,6 +587,23 @@ impl Mock {
     /// How many requests `route` has received, refused or not.
     pub(crate) fn hits(&self, route: Route) -> usize {
         self.shared.book().hits.get(&route).copied().unwrap_or(0)
+    }
+
+    /// Remove a person: their refresh tokens are refused from now on.
+    pub(crate) fn remove_person(&self, subject: &str) {
+        self.shared
+            .book()
+            .grants
+            .retain(|_, claims| claims["sub"] != subject);
+    }
+
+    /// Change one claim of a person, as the next refresh gives it.
+    pub(crate) fn change_claim(&self, subject: &str, name: &str, value: &Value) {
+        for claims in self.shared.book().grants.values_mut() {
+            if claims["sub"] == subject {
+                claims[name] = value.clone();
+            }
+        }
     }
 
     /// Publish a new generation of keys. Tokens signed with the old ones no longer verify.

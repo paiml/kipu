@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Sign-in through an external `OpenID Connect` service: the routes that start a sign-in, receive
-//! its callback, and link or unlink the service on the settings page.
+//! Sign-in through an external `OpenID Connect` service: the routes that start a sign-in and
+//! receive its callback, which also finishes a link that the settings page started.
 //!
 //! Every answer of the callback clears the sign-in cookie. When `[oidc]` is absent no route of
 //! this module is registered, so each of its paths answers 404 like any other unknown path.
@@ -10,44 +10,34 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
-use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::middleware::from_fn;
 use axum::response::Response;
-use axum::routing::{get, post};
+use axum::routing::get;
 use axum::{Extension, Router};
-use kipu_meta::{Identity, MetaError, Unlinked};
-use kipu_web::account::FormNotice;
-use kipu_web::identity::{
-    continue_page, identity_page, sign_in_problem_page, IdentityView, LinkedIdentity,
-};
+use kipu_meta::{Account, MetaError};
+use kipu_web::identity::sign_in_problem_page;
 use serde::Deserialize;
 
-use crate::auth::{safe_next, Auth, Principal};
+use crate::auth::{safe_next, Auth};
 use crate::config::Config;
 use crate::csrf;
 use crate::error::ServeError;
-use crate::http::{
-    html_response, html_with_optional_cookie, respond_problem, see_other_with_cookies,
-};
+use crate::http::{html_response, respond_problem, see_other_with_cookies};
+use crate::identity_pages;
 use crate::login::{self, NextQuery};
 use crate::oidc_accounts::{self, Entry};
+use crate::oidc_checks;
 use crate::oidc_flow::{self, Flow, FlowKey, Purpose};
-use crate::oidc_person::Person;
-use crate::oidc_provider::{Provider, ProviderFault};
+use crate::oidc_grant::GrantKey;
+use crate::oidc_provider::{Provider, ProviderFault, SignedIn};
 use crate::oidc_settings::OidcConfig;
 use crate::problem::ProblemKind;
 use crate::session;
-use crate::settings::{
-    audit, browser_principal, check_current, no_store, password_attempt, BrowserPost,
-};
+use crate::settings::{audit, no_store};
 use crate::state::AppState;
 
 const CALLBACK_PATH: &str = "/login/oidc/callback";
-const IDENTITY_PATH: &str = "/settings/identity";
-/// Field name of the form-level banner on the identity page.
-const IDENTITY_FIELD: &str = "identity";
-const PASSWORD_FIELD: &str = "current_password";
-const NO_ERRORS: &[(&str, &str)] = &[];
 
 const SIGN_IN_TITLE: &str = "Sign-in not verified";
 const REFUSED_TITLE: &str = "Sign-in refused";
@@ -59,14 +49,6 @@ const UNTRUSTED: &str = "The sign-in service gave an answer that cannot be trust
 const NO_ACCOUNT: &str = "No account here is linked to this sign-in. Log in with your password and link it under Settings, or ask an administrator.";
 const CLOSED: &str = "This account is closed.";
 const INTERNAL_DETAIL: &str = "Sign-in could not be completed. Try again later.";
-const LINKED: &str = "Your sign-in is linked to this account.";
-const UNLINKED: &str = "The sign-in is unlinked from this account.";
-const LINK_REFUSED: &str =
-    "That sign-in is already linked to an account, or this account already has a sign-in with the service.";
-const NOT_LINKED: &str = "This account has no sign-in with the service.";
-const NO_PASSWORD_UNLINK: &str =
-    "Your account has no password, so this sign-in cannot be unlinked.";
-const WRONG_PASSWORD: &str = "The current password is not right.";
 
 const ANONYMOUS: &str = "anonymous";
 const FAILED_ACTION: &str = "login.failed";
@@ -93,17 +75,13 @@ struct CallbackQuery {
     error: Option<String>,
 }
 
-/// Query of `GET /settings/identity`: which notice a redirect asks to show.
-#[derive(Deserialize)]
-struct NoticeQuery {
-    notice: Option<String>,
-}
-
 /// The external sign-in service as the routes use it: its configuration, the connection to it and
 /// the key that seals the sign-in cookie.
 pub(crate) struct ExternalSignIn {
-    oidc: OidcConfig,
-    provider: Provider,
+    pub(crate) oidc: OidcConfig,
+    pub(crate) provider: Provider,
+    /// Seals the refresh tokens that the store keeps.
+    pub(crate) grants: GrantKey,
     key: FlowKey,
     /// The redirect address that the service is given, `{base_url}/login/oidc/callback`.
     redirect: String,
@@ -118,13 +96,20 @@ impl ExternalSignIn {
             return Ok(None);
         };
         let base_url = &config.server.base_url;
+        let provider = Provider::open(&oidc)?;
         Ok(Some(Self {
-            provider: Provider::open(&oidc)?,
+            grants: provider.grant_key()?,
+            provider,
             key: FlowKey::generate(),
             redirect: format!("{}{CALLBACK_PATH}", base_url.trim_end_matches('/')),
             secure: session::secure_for(base_url),
             oidc,
         }))
+    }
+
+    /// The address that the service calls itself by.
+    pub(crate) fn issuer(&self) -> &str {
+        &self.oidc.issuer
     }
 }
 
@@ -136,9 +121,7 @@ pub(crate) fn routes(state: &AppState) -> Router<AppState> {
     Router::new()
         .route("/login/oidc", get(sign_in_start))
         .route("/login/oidc/callback", get(callback))
-        .route("/settings/identity", get(identity_get))
-        .route("/settings/identity/link", post(link_submit))
-        .route("/settings/identity/unlink", post(unlink_submit))
+        .merge(identity_pages::routes())
         .layer(from_fn(no_store))
         .layer(Extension(external))
 }
@@ -161,13 +144,22 @@ async fn sign_in_start(
 
 /// The authorization address for `flow`, and the cookie that carries the flow back. Fails with
 /// the answer for a service that cannot be reached, or whose address cannot be trusted.
-async fn start_flow(runtime: &ExternalSignIn, flow: Flow) -> Result<(String, String), Response> {
+pub(crate) async fn start_flow(
+    runtime: &ExternalSignIn,
+    flow: Flow,
+) -> Result<(String, String), Response> {
     let endpoint = runtime
         .provider
         .authorization_endpoint()
         .await
         .map_err(fault_answer)?;
-    let url = oidc_flow::authorization_url(endpoint, &runtime.oidc, &flow, &runtime.redirect);
+    let refresh = runtime
+        .provider
+        .offers_refresh()
+        .await
+        .map_err(fault_answer)?;
+    let url =
+        oidc_flow::authorization_url(endpoint, &runtime.oidc, &flow, &runtime.redirect, refresh);
     let cookie = oidc_flow::set_cookie(&oidc_flow::seal(&runtime.key, &flow), runtime.secure);
     Ok((url, cookie))
 }
@@ -215,7 +207,7 @@ async fn complete(
         .sign_in(&code, &flow.verifier, &runtime.redirect, &flow.nonce)
         .await
     {
-        Ok(person) => arrive(state, auth, headers, &flow, &person).await,
+        Ok(signed_in) => arrive((state, runtime), auth, headers, &flow, &signed_in).await,
         Err(fault) => {
             if matches!(flow.purpose, Purpose::SignIn) {
                 record_failure(state).await;
@@ -254,26 +246,26 @@ fn log_refusal(error: &str) {
 
 /// Continue the flow by its purpose once the service has vouched for the person.
 async fn arrive(
-    state: &AppState,
+    (state, runtime): (&AppState, &ExternalSignIn),
     auth: &Auth,
     headers: &HeaderMap,
     flow: &Flow,
-    person: &Person,
+    signed_in: &SignedIn,
 ) -> Response {
     match &flow.purpose {
-        Purpose::SignIn => sign_in_as(state, headers, person, &flow.next).await,
-        Purpose::Link { .. } => link_person(state, auth, headers, person).await,
+        Purpose::SignIn => sign_in_as((state, runtime), headers, signed_in, &flow.next).await,
+        Purpose::Link { .. } => link_person((state, runtime), auth, headers, signed_in).await,
     }
 }
 
 /// Start a session for the account that the person opens, or refuse with the reason.
 async fn sign_in_as(
-    state: &AppState,
+    (state, runtime): (&AppState, &ExternalSignIn),
     headers: &HeaderMap,
-    person: &Person,
+    signed_in: &SignedIn,
     next: &str,
 ) -> Response {
-    let entry = match oidc_accounts::enter(state, person).await {
+    let entry = match enter(state, runtime, signed_in).await {
         Ok(entry) => entry,
         Err(err) => return store_problem(state, CALLBACK_PATH, headers, &err),
     };
@@ -298,17 +290,45 @@ async fn sign_in_as(
     }
 }
 
+/// The entry that the person has here. Their refresh token is kept when they have one.
+async fn enter(
+    state: &AppState,
+    runtime: &ExternalSignIn,
+    signed_in: &SignedIn,
+) -> Result<Entry, MetaError> {
+    let entry = oidc_accounts::enter(state, &signed_in.person).await?;
+    if matches!(entry, Entry::Account(_)) {
+        let grant = signed_in.grant.as_deref();
+        oidc_checks::keep(state, runtime, &signed_in.person, grant).await?;
+    }
+    Ok(entry)
+}
+
+/// Link the person to `account`, and keep their refresh token.
+async fn link(
+    (state, runtime): (&AppState, &ExternalSignIn),
+    account: &Account,
+    signed_in: &SignedIn,
+) -> Result<bool, MetaError> {
+    let linked = oidc_accounts::link(state, account, &signed_in.person).await?;
+    if linked {
+        let grant = signed_in.grant.as_deref();
+        oidc_checks::keep(state, runtime, &signed_in.person, grant).await?;
+    }
+    Ok(linked)
+}
+
 /// Link the person to the signed-in account.
 async fn link_person(
-    state: &AppState,
+    (state, runtime): (&AppState, &ExternalSignIn),
     auth: &Auth,
     headers: &HeaderMap,
-    person: &Person,
+    signed_in: &SignedIn,
 ) -> Response {
     let Some(principal) = auth.0.as_ref() else {
         return not_verified();
     };
-    match oidc_accounts::link(state, &principal.account, person).await {
+    match link((state, runtime), &principal.account, signed_in).await {
         Ok(true) => see_other_with_cookies("/settings/identity?notice=linked", &[]),
         Ok(false) => see_other_with_cookies("/settings/identity?notice=refused", &[]),
         Err(err) => store_problem(state, CALLBACK_PATH, headers, &err),
@@ -328,7 +348,7 @@ fn session_matches(flow: &Flow, auth: &Auth, headers: &HeaderMap) -> bool {
 }
 
 /// The stored hash of the session cookie of this browser.
-fn session_hash(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn session_hash(headers: &HeaderMap) -> Option<String> {
     session::from_headers(headers).map(|value| session::hash_cookie_value(&value))
 }
 
@@ -347,209 +367,6 @@ async fn record_failure(state: &AppState) {
     }
 }
 
-/// `GET /settings/identity`: the linked sign-in, with the link or unlink form.
-async fn identity_get(
-    State(state): State<AppState>,
-    Extension(runtime): Extension<Arc<ExternalSignIn>>,
-    Extension(auth): Extension<Auth>,
-    uri: Uri,
-    headers: HeaderMap,
-    Query(query): Query<NoticeQuery>,
-) -> Response {
-    let principal = match browser_principal(&state, &auth, &uri, &headers) {
-        Ok(principal) => principal,
-        Err(response) => return response,
-    };
-    let notice = match query.notice.as_deref() {
-        Some("linked") => FormNotice {
-            success: Some(LINKED),
-            errors: NO_ERRORS,
-        },
-        Some("refused") => FormNotice {
-            success: None,
-            errors: &[(IDENTITY_FIELD, LINK_REFUSED)],
-        },
-        _ => FormNotice {
-            success: None,
-            errors: NO_ERRORS,
-        },
-    };
-    identity_html(
-        &state,
-        &runtime,
-        &principal,
-        &headers,
-        StatusCode::OK,
-        &notice,
-    )
-    .await
-}
-
-/// The settings page of the external sign-in, with `notice`, at `status`.
-async fn identity_html(
-    state: &AppState,
-    runtime: &ExternalSignIn,
-    principal: &Principal,
-    headers: &HeaderMap,
-    status: StatusCode,
-    notice: &FormNotice<'_>,
-) -> Response {
-    let identities = match state.meta.list_identities(principal.account.id).await {
-        Ok(identities) => identities,
-        Err(err) => return store_problem(state, IDENTITY_PATH, headers, &err),
-    };
-    let linked = identities
-        .iter()
-        .find(|identity| identity.issuer == runtime.oidc.issuer)
-        .map(linked_view);
-    let view = IdentityView {
-        service: &runtime.oidc.name,
-        linked,
-        has_password: !principal.account.password_hash.is_empty(),
-    };
-    let (csrf, set_cookie) = csrf::csrf_for_page(headers);
-    let viewer = principal.viewer(&csrf);
-    let html = identity_page(&viewer, &view, notice).into_string();
-    html_with_optional_cookie(status, html, set_cookie)
-}
-
-/// The identity as the settings page shows it.
-fn linked_view(identity: &Identity) -> LinkedIdentity<'_> {
-    LinkedIdentity {
-        label: &identity.label,
-        linked_at: &identity.linked_at,
-        last_used_at: identity.last_used_at.as_deref(),
-    }
-}
-
-/// `POST /settings/identity/link`: check the current password when there is one, then answer with
-/// a page that sets the flow cookie and links to the service.
-async fn link_submit(
-    Extension(runtime): Extension<Arc<ExternalSignIn>>,
-    post: BrowserPost,
-) -> Response {
-    match password_proves(&post).await {
-        Ok(true) => {}
-        Ok(false) => return wrong_password(&post, &runtime).await,
-        Err(response) => return response,
-    }
-    let purpose = Purpose::Link {
-        session: session_hash(&post.headers).unwrap_or_default(),
-    };
-    match start_flow(
-        &runtime,
-        Flow::start(IDENTITY_PATH.to_owned(), purpose, now()),
-    )
-    .await
-    {
-        Ok((url, cookie)) => continue_response(&post, &runtime, &url, &cookie),
-        Err(answer) => answer,
-    }
-}
-
-/// The page that follows a link form. It holds the one link to the service, and sets the flow
-/// cookie together with the CSRF cookie when the page needs one.
-fn continue_response(
-    post: &BrowserPost,
-    runtime: &ExternalSignIn,
-    url: &str,
-    cookie: &str,
-) -> Response {
-    let (csrf, set_cookie) = csrf::csrf_for_page(&post.headers);
-    let viewer = post.principal.viewer(&csrf);
-    let html = continue_page(&viewer, &runtime.oidc.name, url).into_string();
-    let mut lines = vec![cookie.to_owned()];
-    lines.extend(set_cookie);
-    with_cookie_lines(html_response(StatusCode::OK, html), &lines)
-}
-
-/// `POST /settings/identity/unlink`: refused for an account without a password, and checks the
-/// current password before the identity is removed.
-async fn unlink_submit(
-    Extension(runtime): Extension<Arc<ExternalSignIn>>,
-    post: BrowserPost,
-) -> Response {
-    if post.principal.account.password_hash.is_empty() {
-        let notice = FormNotice {
-            success: None,
-            errors: &[(IDENTITY_FIELD, NO_PASSWORD_UNLINK)],
-        };
-        return identity_html(
-            &post.state,
-            &runtime,
-            &post.principal,
-            &post.headers,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            &notice,
-        )
-        .await;
-    }
-    match password_proves(&post).await {
-        Ok(true) => {}
-        Ok(false) => return wrong_password(&post, &runtime).await,
-        Err(response) => return response,
-    }
-    let account = &post.principal.account;
-    let outcome = oidc_accounts::unlink(&post.state, account, &runtime.oidc.issuer).await;
-    let (status, success, error) = match outcome {
-        Ok(Unlinked::Removed) => (StatusCode::OK, Some(UNLINKED), None),
-        Ok(Unlinked::NotLinked) => (StatusCode::UNPROCESSABLE_ENTITY, None, Some(NOT_LINKED)),
-        Ok(Unlinked::OnlySignIn) => (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            None,
-            Some(NO_PASSWORD_UNLINK),
-        ),
-        Err(err) => return store_problem(&post.state, IDENTITY_PATH, &post.headers, &err),
-    };
-    let banner = error.map(|message| [(IDENTITY_FIELD, message)]);
-    let notice = FormNotice {
-        success,
-        errors: banner.as_ref().map_or(NO_ERRORS, |list| &list[..]),
-    };
-    identity_html(
-        &post.state,
-        &runtime,
-        &post.principal,
-        &post.headers,
-        status,
-        &notice,
-    )
-    .await
-}
-
-/// Whether the current password in the form is right. An account without a password has none to
-/// check, and the answer is `true`.
-async fn password_proves(post: &BrowserPost) -> Result<bool, Response> {
-    if post.principal.account.password_hash.is_empty() {
-        return Ok(true);
-    }
-    let (key, now) = password_attempt(post)?;
-    let current = post.fields.get(PASSWORD_FIELD).unwrap_or_default();
-    Ok(
-        check_current(&post.state, &post.principal, &key, now, current)
-            .await
-            .is_empty(),
-    )
-}
-
-/// The settings page again, at 422, with the wrong current password named at its field.
-async fn wrong_password(post: &BrowserPost, runtime: &ExternalSignIn) -> Response {
-    let errors = [(PASSWORD_FIELD, WRONG_PASSWORD)];
-    let notice = FormNotice {
-        success: None,
-        errors: &errors,
-    };
-    identity_html(
-        &post.state,
-        runtime,
-        &post.principal,
-        &post.headers,
-        StatusCode::UNPROCESSABLE_ENTITY,
-        &notice,
-    )
-    .await
-}
-
 /// The answer for a service fault. The cause goes to the log without the code, token or claims.
 fn fault_answer(fault: ProviderFault) -> Response {
     tracing::warn!(
@@ -560,7 +377,9 @@ fn fault_answer(fault: ProviderFault) -> Response {
         ProviderFault::Unreachable => {
             problem_page(StatusCode::BAD_GATEWAY, UNAVAILABLE_TITLE, UNREACHABLE)
         }
-        ProviderFault::Refused => problem_page(StatusCode::FORBIDDEN, REFUSED_TITLE, REFUSED),
+        ProviderFault::Refused | ProviderFault::GrantEnded => {
+            problem_page(StatusCode::FORBIDDEN, REFUSED_TITLE, REFUSED)
+        }
         ProviderFault::Untrusted => {
             problem_page(StatusCode::BAD_GATEWAY, UNAVAILABLE_TITLE, UNTRUSTED)
         }
@@ -578,13 +397,18 @@ fn problem_page(status: StatusCode, title: &str, sentence: &str) -> Response {
 }
 
 /// The internal-error answer for a failed store call. The error is logged without request data.
-fn store_problem(state: &AppState, path: &str, headers: &HeaderMap, err: &MetaError) -> Response {
+pub(crate) fn store_problem(
+    state: &AppState,
+    path: &str,
+    headers: &HeaderMap,
+    err: &MetaError,
+) -> Response {
     tracing::error!(error = %err, path, "external sign-in request failed");
     respond_problem(state, path, headers, ProblemKind::Internal, INTERNAL_DETAIL)
 }
 
 /// Add each cookie line to `response`. A line that is not a valid header value is skipped.
-fn with_cookie_lines(mut response: Response, lines: &[String]) -> Response {
+pub(crate) fn with_cookie_lines(mut response: Response, lines: &[String]) -> Response {
     for line in lines {
         if let Ok(value) = HeaderValue::from_str(line) {
             response.headers_mut().append(header::SET_COOKIE, value);
@@ -594,7 +418,7 @@ fn with_cookie_lines(mut response: Response, lines: &[String]) -> Response {
 }
 
 /// Seconds since the Unix epoch, or zero if the clock is before it.
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| {

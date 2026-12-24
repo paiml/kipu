@@ -23,6 +23,7 @@ use crate::http::{
     html_with_cookie, html_with_optional_cookie, respond_problem, see_other_with_cookies,
     with_retry_after,
 };
+use crate::oidc_checks;
 use crate::password::{dummy_verify, verify_password};
 use crate::problem::ProblemKind;
 use crate::session;
@@ -30,6 +31,8 @@ use crate::state::AppState;
 
 /// The one message for every failed sign-in.
 const INCORRECT: &str = "Handle or password is incorrect.";
+/// Shown only after the right password, to somebody whom the service has not vouched for.
+const LAPSED: &str = "Log in with the external sign-in service below to continue.";
 const CSRF_DETAIL: &str = "The form could not be verified. Reload the page and try again.";
 const THROTTLED_DETAIL: &str =
     "Too many failed sign-in attempts for this handle. Wait a few minutes and try again.";
@@ -170,6 +173,10 @@ async fn try_sign_in(
 ) -> Result<Response, MetaError> {
     let password = form.password.clone().unwrap_or_default();
     match active_match(state, handle, password).await? {
+        Some(account) if oidc_checks::has_lapsed(state, &account).await? => {
+            let next = safe_next(form.next.as_deref());
+            Ok(form_again(&next, external_name(state), LAPSED))
+        }
         Some(account) => {
             start_session(
                 state,
@@ -238,15 +245,19 @@ async fn fail_sign_in(
         .meta
         .append_audit(audit(ANONYMOUS, FAILED_ACTION, format!("handle:{target}")))
         .await?;
-    Ok(form_again(&safe_next(next), external_name(state)))
+    Ok(form_again(
+        &safe_next(next),
+        external_name(state),
+        INCORRECT,
+    ))
 }
 
-/// The sign-in form with a fresh CSRF value, the generic message, and an empty handle field, so
-/// the response does not depend on whether the handle exists.
-fn form_again(next: &str, external: Option<&str>) -> Response {
+/// The sign-in form with a fresh CSRF value, `message`, and an empty handle field. The message
+/// for a failure is the same whether or not the handle exists.
+fn form_again(next: &str, external: Option<&str>, message: &str) -> Response {
     let csrf = csrf::random_token(CSRF_BYTES);
     let form = LoginForm {
-        error: Some(INCORRECT),
+        error: Some(message),
         handle: "",
         csrf: &csrf,
         next: Some(next),

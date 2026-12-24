@@ -43,7 +43,8 @@ fn basic_claims() -> Value {
 
 /// Exchange a code that the mock issued for `nonce`.
 async fn finish(provider: &Provider, code: &str, nonce: &str) -> Result<Person, ProviderFault> {
-    provider.sign_in(code, VERIFIER, REDIRECT, nonce).await
+    let signed_in = provider.sign_in(code, VERIFIER, REDIRECT, nonce).await?;
+    Ok(signed_in.person)
 }
 
 /// Issue a code with `claims`, then sign in with it.
@@ -100,7 +101,7 @@ async fn discovery_is_cached_and_a_code_works_only_once() {
     assert!(finish(&provider, &code, "n-1").await.is_ok());
     assert_eq!(
         finish(&provider, &code, "n-1").await,
-        Err(ProviderFault::Refused)
+        Err(ProviderFault::GrantEnded)
     );
     assert!(sign_in(&mock, &provider, "n-2", basic_claims())
         .await

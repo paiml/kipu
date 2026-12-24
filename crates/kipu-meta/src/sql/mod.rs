@@ -2,6 +2,7 @@
 //! The statements that SQLite and PostgreSQL share. This module is compiled once inside each
 //! store's module, which gives it the types of its database and the few helpers that differ.
 
+mod access;
 mod admin;
 mod backup;
 mod gc;

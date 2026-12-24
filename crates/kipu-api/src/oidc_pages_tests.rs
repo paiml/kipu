@@ -220,7 +220,10 @@ async fn the_service_gets_the_exact_redirect_pkce_scopes_and_a_hardened_cookie()
     assert_eq!(param(&address, "code_challenge_method"), "S256");
     assert_eq!(param(&address, "response_type"), "code");
     assert_eq!(param(&address, "client_id"), CLIENT_ID);
-    assert_eq!(param(&address, "scope"), "openid profile email");
+    assert_eq!(
+        param(&address, "scope"),
+        "openid profile email offline_access"
+    );
     assert_ne!(param(&address, "state"), "");
     assert_ne!(param(&address, "nonce"), "");
     assert_ne!(param(&address, "code_challenge"), "");

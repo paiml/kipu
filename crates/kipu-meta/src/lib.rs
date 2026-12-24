@@ -4,10 +4,12 @@
 //! Implementations live in [`sqlite`] and [`postgres`]. The shared [`conformance`] suite is what every
 //! implementation must pass.
 
+mod access;
 mod backup;
 mod backup_format;
 mod backup_tables;
 pub mod conformance;
+mod conformance_access;
 mod conformance_admin;
 mod conformance_backup;
 mod conformance_gc;
@@ -43,6 +45,7 @@ use std::str::FromStr;
 use async_trait::async_trait;
 use kipu_core::{CoreError, Digest, EntityId, Visibility};
 
+pub use access::{AccessStore, HeldGrant, SuspendedBy, Suspension};
 pub use backup::{
     BackupEnd, BackupError, BackupHeader, BackupStore, BACKUP_FORMAT, BACKUP_VERSION,
 };
@@ -103,7 +106,7 @@ pub type Result<T> = std::result::Result<T, MetaError>;
 pub enum AccountState {
     /// The account can sign in.
     Active,
-    /// Sign-in is blocked by an administrator.
+    /// Sign-in is blocked, by an administrator or by the sign-in service.
     Suspended,
     /// The personal data was erased; the handle remains reserved.
     Erased,
@@ -425,6 +428,7 @@ pub enum AdminChange {
 #[async_trait]
 pub trait MetadataStore:
     OrgStore
+    + AccessStore
     + TeamStore
     + MaintenanceStore
     + SearchStore

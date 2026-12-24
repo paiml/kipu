@@ -19,12 +19,15 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::auth::percent_encode;
 use crate::error::ServeError;
+use crate::oidc_grant::GrantKey;
 use crate::oidc_jwt::{key_id, verify, Claims, Expected, KeySet, TokenFault};
 use crate::oidc_person::{lacks_claims, Person};
 use crate::oidc_settings::{is_service_address, OidcConfig};
 
 /// How long one request to the service may take, from the start to the end of its answer.
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// The scope that asks for a refresh token.
+pub(crate) const OFFLINE_SCOPE: &str = "offline_access";
 /// The largest answer that is read from the service.
 const MAX_BODY: usize = 1024 * 1024;
 /// How long discovery and the keys are kept before they are fetched again.
@@ -38,6 +41,8 @@ pub(crate) enum ProviderFault {
     Unreachable,
     /// The service refused the code or the client.
     Refused,
+    /// The service refused the code or the refresh token itself, as when somebody was removed.
+    GrantEnded,
     /// The service answered, but the answer cannot be trusted.
     Untrusted,
 }
@@ -50,12 +55,29 @@ struct Discovery {
     jwks: Url,
     userinfo: Option<Url>,
     methods: Option<Vec<String>>,
+    /// Whether the service lists the scope that asks for a refresh token.
+    offline: bool,
 }
 
 /// The answer of the token endpoint that the sign-in needs.
 struct TokenReply {
-    id_token: String,
-    access_token: Option<String>,
+    id: Option<String>,
+    access: Option<String>,
+    refresh: Option<String>,
+}
+
+/// A person who signed in, with the refresh token when the service gave one.
+pub(crate) struct SignedIn {
+    pub(crate) person: Person,
+    pub(crate) grant: Option<String>,
+}
+
+/// The answer to a refresh token that the service still accepts.
+pub(crate) struct Renewed {
+    /// The person as the service describes them now, when the answer says so and can be checked.
+    pub(crate) person: Option<Person>,
+    /// The refresh token to use next, when it changed.
+    pub(crate) grant: Option<String>,
 }
 
 /// How the client authenticates at the token endpoint.
@@ -197,16 +219,14 @@ fn required(doc: &Claims, name: &'static str) -> Result<Url, ProviderFault> {
     })
 }
 
-/// The authentication methods that the service lists, when it lists any.
-fn listed_methods(doc: &Claims) -> Option<Vec<String>> {
-    doc.get("token_endpoint_auth_methods_supported")?
-        .as_array()
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| item.as_str().map(str::to_owned))
-                .collect()
-        })
+/// The texts that the discovery document lists under `name`, when it has such a list.
+fn listed_texts(doc: &Claims, name: &str) -> Option<Vec<String>> {
+    doc.get(name)?.as_array().map(|items| {
+        items
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_owned))
+            .collect()
+    })
 }
 
 /// Basic, unless the service lists POST and not Basic.
@@ -247,6 +267,42 @@ async fn read_limited(mut response: Response) -> Result<Vec<u8>, ProviderFault> 
 }
 
 const TOO_LARGE: &str = "the answer is larger than one mebibyte";
+
+/// What a 4xx answer of the token endpoint means. Only the error code `invalid_grant` speaks of
+/// the person; every other one is about this server's own registration or request.
+async fn refusal(response: Response) -> ProviderFault {
+    let body = read_limited(response).await.unwrap_or_default();
+    let code = serde_json::from_slice::<Claims>(&body).ok();
+    let ended =
+        code.is_some_and(|doc| doc.get("error").and_then(Value::as_str) == Some("invalid_grant"));
+    if ended {
+        return fault(
+            ProviderFault::GrantEnded,
+            "the token endpoint refused the code or the refresh token",
+        );
+    }
+    fault(
+        ProviderFault::Refused,
+        "the token endpoint refused the request",
+    )
+}
+
+/// The tokens of a successful answer of the token endpoint.
+fn token_reply(bytes: &[u8]) -> Result<TokenReply, ProviderFault> {
+    let reply = parse_object(bytes, "the token answer is not a JSON object")?;
+    let token = |name: &str| {
+        reply
+            .get(name)
+            .and_then(Value::as_str)
+            .filter(|token| !token.is_empty())
+            .map(str::to_owned)
+    };
+    Ok(TokenReply {
+        id: token("id_token"),
+        access: token("access_token"),
+        refresh: token("refresh_token"),
+    })
+}
 
 /// Whether the bytes hold at least one PEM certificate. The HTTP client alone accepts a file with
 /// none, so the check is made here.
@@ -306,9 +362,20 @@ impl Provider {
         })
     }
 
+    /// The key that seals refresh tokens, made from the client secret.
+    pub(crate) fn grant_key(&self) -> Result<GrantKey, ServeError> {
+        GrantKey::derive(&self.secret)
+            .ok_or_else(|| oidc_error("client_secret", "cannot be used to protect refresh tokens"))
+    }
+
     /// The address where the person is sent to sign in.
     pub(crate) async fn authorization_endpoint(&self) -> Result<Url, ProviderFault> {
         Ok(self.discovery().await?.authorization.clone())
+    }
+
+    /// Whether the service says that it knows the scope for refresh tokens.
+    pub(crate) async fn offers_refresh(&self) -> Result<bool, ProviderFault> {
+        Ok(self.discovery().await?.offline)
     }
 
     /// Exchange the code for the ID token, check it, and read the person it names.
@@ -318,28 +385,72 @@ impl Provider {
         verifier: &str,
         redirect_uri: &str,
         nonce: &str,
-    ) -> Result<Person, ProviderFault> {
+    ) -> Result<SignedIn, ProviderFault> {
         let discovery = self.discovery().await?;
-        let reply = self
-            .exchange(&discovery, code, verifier, redirect_uri)
-            .await?;
-        let keys = self.keys_for(&discovery, &reply.id_token).await?;
+        let fields = [
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("code_verifier", verifier),
+            ("redirect_uri", redirect_uri),
+        ];
+        let reply = self.exchange(&discovery, &fields).await?;
+        let person = self
+            .identify(&discovery, &reply, Some(nonce))
+            .await?
+            .ok_or_else(|| fault(ProviderFault::Untrusted, "the token answer has no ID token"))?;
+        Ok(SignedIn {
+            person,
+            grant: reply.refresh,
+        })
+    }
+
+    /// Ask with a refresh token whether `subject` still has access. A success is the answer; the
+    /// person comes with it when the service describes them again. [`ProviderFault::GrantEnded`]
+    /// says that the access is gone.
+    pub(crate) async fn renew(&self, grant: &str, subject: &str) -> Result<Renewed, ProviderFault> {
+        let discovery = self.discovery().await?;
+        let fields = [("grant_type", "refresh_token"), ("refresh_token", grant)];
+        let reply = self.exchange(&discovery, &fields).await?;
+        // The refresh token may be used up now, so its successor is returned whatever happens to
+        // the description of the person.
+        let person = self
+            .identify(&discovery, &reply, None)
+            .await
+            .unwrap_or_default()
+            .filter(|person| person.subject == subject);
+        Ok(Renewed {
+            person,
+            grant: reply.refresh,
+        })
+    }
+
+    /// The person in the ID token of a token answer, or `None` when it has none.
+    async fn identify(
+        &self,
+        discovery: &Discovery,
+        reply: &TokenReply,
+        nonce: Option<&str>,
+    ) -> Result<Option<Person>, ProviderFault> {
+        let Some(token) = reply.id.as_deref() else {
+            return Ok(None);
+        };
+        let keys = self.keys_for(discovery, token).await?;
         let expected = Expected {
             issuer: &self.issuer,
             client_id: &self.client_id,
             nonce,
             now: now_seconds(),
         };
-        let id = verify(&reply.id_token, &keys, &expected).map_err(refused_token)?;
+        let id = verify(token, &keys, &expected).map_err(refused_token)?;
         let info = self
-            .userinfo(&discovery, &id, reply.access_token.as_deref())
+            .userinfo(discovery, &id, reply.access.as_deref())
             .await?;
-        Ok(Person::from_claims(
+        Ok(Some(Person::from_claims(
             &self.issuer,
             &id,
             info.as_ref(),
             self.groups_claim.as_deref(),
-        ))
+        )))
     }
 
     /// The endpoints from the cache, or from a fresh discovery document.
@@ -370,7 +481,9 @@ impl Provider {
             token: required(&doc, "token_endpoint")?,
             jwks: required(&doc, "jwks_uri")?,
             userinfo: endpoint(&doc, "userinfo_endpoint")?,
-            methods: listed_methods(&doc),
+            methods: listed_texts(&doc, "token_endpoint_auth_methods_supported"),
+            offline: listed_texts(&doc, "scopes_supported")
+                .is_some_and(|scopes| scopes.iter().any(|scope| scope == OFFLINE_SCOPE)),
         })
     }
 
@@ -444,20 +557,13 @@ impl Provider {
         format!("Basic {}", STANDARD.encode(credentials))
     }
 
-    /// The token exchange. A 4xx answer is a refusal; any other failure is a fault of the service.
+    /// Send `fields` to the token endpoint, with the client's credentials.
     async fn exchange(
         &self,
         discovery: &Discovery,
-        code: &str,
-        verifier: &str,
-        redirect_uri: &str,
+        fields: &[(&str, &str)],
     ) -> Result<TokenReply, ProviderFault> {
-        let mut pairs = vec![
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("code_verifier", verifier),
-            ("redirect_uri", redirect_uri),
-        ];
+        let mut pairs = fields.to_vec();
         let mut request = self
             .http
             .post(discovery.token.clone())
@@ -477,10 +583,7 @@ impl Provider {
             .map_err(|err| send_fault(&err))?;
         let status = response.status();
         if status.is_client_error() {
-            return Err(fault(
-                ProviderFault::Refused,
-                "the token endpoint refused the request",
-            ));
+            return Err(refusal(response).await);
         }
         if !status.is_success() {
             return Err(fault(
@@ -488,20 +591,7 @@ impl Provider {
                 "the token endpoint answered with an error status",
             ));
         }
-        let bytes = read_limited(response).await?;
-        let reply = parse_object(&bytes, "the token answer is not a JSON object")?;
-        let id_token = reply
-            .get("id_token")
-            .and_then(Value::as_str)
-            .filter(|token| !token.is_empty())
-            .ok_or_else(|| fault(ProviderFault::Untrusted, "the token answer has no ID token"))?;
-        Ok(TokenReply {
-            id_token: id_token.to_owned(),
-            access_token: reply
-                .get("access_token")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-        })
+        token_reply(&read_limited(response).await?)
     }
 
     /// The userinfo claims, asked for only when the ID token lacks something they can give. Their

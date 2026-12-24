@@ -47,6 +47,7 @@ async fn run_whole_store_checks<S: MetadataStore>(store: &S) -> Result<(), Strin
     crate::conformance_search::run(store).await?;
     crate::conformance_signing::run(store).await?;
     crate::conformance_identities::run(store).await?;
+    crate::conformance_access::run(store).await?;
     crate::conformance_privacy::run(store).await?;
     crate::conformance_moves::run(store).await?;
     crate::conformance_gc::run(store).await?;

@@ -19,15 +19,15 @@ const GET_IDENTITY: &str = "SELECT issuer, subject, account_id, label, linked_at
 const LIST_IDENTITIES: &str = "SELECT issuer, subject, account_id, label, linked_at, last_used_at \
      FROM identities WHERE account_id = $1 ORDER BY issuer";
 const INSERT_IDENTITY: &str = "INSERT INTO identities \
-     (issuer, subject, account_id, label, linked_at) VALUES ($1, $2, $3, $4, $5)";
+     (issuer, subject, account_id, label, linked_at, confirmed_at) VALUES ($1, $2, $3, $4, $5, $5)";
 const LINK_IDENTITY: &str = "INSERT INTO identities \
-     (issuer, subject, account_id, label, linked_at) \
-     SELECT $1, $2, a.id, $4, $5 FROM accounts a WHERE a.id = $3 AND a.state = 'active' \
+     (issuer, subject, account_id, label, linked_at, confirmed_at) \
+     SELECT $1, $2, a.id, $4, $5, $5 FROM accounts a WHERE a.id = $3 AND a.state = 'active' \
      ON CONFLICT DO NOTHING";
 const UNLINK_IDENTITY: &str = "DELETE FROM identities WHERE account_id = $1 AND issuer = $2 \
      AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = $1 AND a.password_hash <> '')";
-const TOUCH_IDENTITY: &str = "UPDATE identities SET label = $1, last_used_at = $2 \
-     WHERE issuer = $3 AND subject = $4";
+const TOUCH_IDENTITY: &str = "UPDATE identities SET label = $1, last_used_at = $2, \
+     confirmed_at = $2 WHERE issuer = $3 AND subject = $4";
 const FIND_TEAM: &str = "SELECT o.id AS org_id, t.id AS team_id FROM orgs o \
      JOIN teams t ON t.org_id = o.id WHERE o.namespace = $1 AND t.name = $2";
 const JOIN_ORG: &str =

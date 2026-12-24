@@ -2780,6 +2780,10 @@ select.input {
   text-align: right;
 }
 
+.user-table td.num .btn {
+  margin: 2px 0 2px var(--space-1);
+}
+
 .user-handle {
   display: block;
   font-weight: 600;
@@ -2831,6 +2835,11 @@ select.input {
 .badge-admin {
   background: var(--accent-soft);
   color: var(--accent-deep);
+}
+
+.badge-suspended {
+  background: var(--danger-bg);
+  color: var(--danger);
 }
 
 /* ---------- Card editor: the form beside its live preview, one column below 1024px ---------- */

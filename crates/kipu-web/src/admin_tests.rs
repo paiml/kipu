@@ -41,7 +41,7 @@ fn user(handle: &str, admin: bool, is_self: bool) -> UserRow<'_> {
         admin,
         created: "2026-12-01",
         is_self,
-        erased: false,
+        standing: Standing::Active,
     }
 }
 
@@ -238,14 +238,14 @@ fn a_member_can_be_promoted_and_an_administrator_demoted_but_not_oneself() {
     assert!(out.contains(">You<"));
     assert_eq!(out.matches("badge-admin").count(), 2);
     assert!(out.contains(">Member<"));
-    // The add form, the two role buttons, and the log out form of the account menu.
-    assert_eq!(out.matches("name=\"csrf\" value=\"csrf-abc\"").count(), 4);
+    // The add form, the role and suspend buttons of two people, and the log out form of the account menu.
+    assert_eq!(out.matches("name=\"csrf\" value=\"csrf-abc\"").count(), 6);
 }
 
 #[test]
 fn every_account_links_to_its_data_page_and_an_erased_one_has_no_actions() {
     let erased = UserRow {
-        erased: true,
+        standing: Standing::Erased,
         ..user("deleted-user-7", false, false)
     };
     let rows = [user("grace", false, false), erased];
@@ -259,7 +259,7 @@ fn every_account_links_to_its_data_page_and_an_erased_one_has_no_actions() {
 #[test]
 fn an_erased_account_row_has_no_role_form_even_when_it_is_an_administrator() {
     let erased = UserRow {
-        erased: true,
+        standing: Standing::Erased,
         ..user("deleted-user-8", true, false)
     };
     let out =
@@ -334,4 +334,22 @@ fn everything_a_person_typed_is_escaped() {
         assert!(!out.contains("<script>alert(1)"), "raw payload");
         assert!(out.contains(ESCAPED));
     }
+}
+
+#[test]
+fn an_account_can_be_suspended_and_let_in_again_but_not_ones_own() {
+    let suspended = UserRow {
+        standing: Standing::Suspended,
+        ..user("grace", false, false)
+    };
+    let rows = [
+        suspended,
+        user("linus", false, false),
+        user("ada", true, true),
+    ];
+    let out = users_page(&admin(), &rows, &NewUserValues::default(), &no_notice()).into_string();
+    assert!(out.contains("Suspended"));
+    assert!(out.contains("aria-label=\"Let in again: grace\""));
+    assert!(out.contains("aria-label=\"Suspend: linus\""));
+    assert!(!out.contains("/admin/users/ada/access"));
 }

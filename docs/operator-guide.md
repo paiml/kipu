@@ -159,6 +159,7 @@ name = "Acme SSO"                               # the name on the button
 accounts = "existing"                           # or "create"
 scopes = ["openid", "profile", "email", "groups"]
 groups_claim = "groups"
+check_minutes = 5                               # how often to ask whether people still have access
 
 [oidc.groups]
 "ML people" = "acme/research"                   # group = "organization/team"
@@ -167,9 +168,17 @@ groups_claim = "groups"
 - **`accounts`** decides about people whose sign-in opens no account yet. With `existing`, the default, they are refused, and people with an account link the service themselves under **Linked sign-in** in the account menu. With `create`, they get an account without a password, so everybody whom the service lets through can enter.
 - **An account is never found by its email or handle.** Somebody who has a password account and signs in with the service under `create` gets a second account, unless they linked the service first.
 - **Groups** put people in teams at each sign-in, and in the team's organization as members. Kipu does not create the organization or the team; a missing one is logged. When a group is gone at the next sign-in, the person leaves the team, and leaves the organization with it unless somebody added them to another of its teams or changed their role there by hand. The service cannot make anybody an instance administrator.
-- **Removing a person at the service stops new sign-ins only.** Their session lasts until `session_days` has passed, API tokens work until they expire or are revoked, and teams change only at a sign-in. Remove them from the organization in Kipu as well when it has to work at once.
+- **Removing a person at the service removes their access here.** Kipu asks the service about every person each `check_minutes` (default 5, from 1 to 720). When it refuses somebody, their account is suspended, and their sessions and API tokens are deleted, also when the account has a password. Groups are followed at each check as well. Some services also refuse after a password reset or a revoked consent. A new sign-in then opens the account again, but the tokens stay deleted.
+- **Without an answer, access ends after a day.** The check needs a refresh token, which Kipu asks for with the scope `offline_access`. If the service gives none, or cannot be reached, sessions and API tokens stop working 24 hours after the last confirmation, and work again after the next sign-in. Administrators with a password are exempt, so that somebody can get in.
+- The last administrator is never suspended by the service. Their sessions and tokens are deleted, and an error is logged.
 - The issuer needs `https://`, except on this machine. For a private certificate authority, set `ca_file` to its PEM file. A secret or certificate file that cannot be read stops the start; a service that is down does not, and password sign-in keeps working.
 - Keep at least one administrator with a password, for the day the service cannot be reached.
+
+### Removing people
+
+An administrator suspends an account under **Administration, Users**. It takes effect at once: every session ends, every API token is deleted, and uploads in progress stop. **Let in again** lifts it, but the person has to create new tokens. A sign-in with the external service does not lift a suspension made by an administrator. Models and revisions stay, and [erasing](#personal-data) the account is a separate step.
+
+A backup holds the accounts and tokens of its day. After restoring one, suspend the people again who were removed since.
 
 ### Lost administrator password (planned)
 

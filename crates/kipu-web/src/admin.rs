@@ -54,6 +54,17 @@ pub struct StatsView {
     pub admins: u64,
 }
 
+/// Whether an account can be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    /// Its person can log in.
+    Active,
+    /// Nobody can log in to it.
+    Suspended,
+    /// Its personal data is gone for good. It has no actions.
+    Erased,
+}
+
 /// One account in the users table.
 #[derive(Debug, Clone, Copy)]
 pub struct UserRow<'a> {
@@ -69,8 +80,8 @@ pub struct UserRow<'a> {
     pub created: &'a str,
     /// Whether this is the account looking at the page, which cannot change its own role.
     pub is_self: bool,
-    /// Whether the personal data was erased. An erased account has no actions.
-    pub erased: bool,
+    /// Whether the account can be used.
+    pub standing: Standing,
 }
 
 /// Retention settings and notice links shown read-only on the overview.
@@ -341,7 +352,10 @@ pub fn users_page(
     let body = html! {
         (notice_banners(notice, &USER_FIELDS))
         (box_panel("Add a user", &new_user_form(viewer.csrf, values, notice)))
-        (box_panel("Users", &user_table(users, viewer.csrf)))
+        (box_panel("Users", &html! {
+            p class="muted" { "Suspending an account logs it out everywhere and deletes its API tokens. Letting it in again does not bring them back." }
+            (user_table(users, viewer.csrf))
+        }))
     };
     admin_page(viewer, AdminTab::Users, "Users", &body)
 }
@@ -420,7 +434,10 @@ fn user_row(user: &UserRow<'_>, csrf: &str) -> Markup {
                 }
             }
             td { (user.email) }
-            td { (role_badge(user.admin)) }
+            td {
+                (role_badge(user.admin))
+                @if user.standing == Standing::Suspended { " " span class="badge badge-suspended" { "Suspended" } }
+            }
             td { (user.created) }
             td class="num" { (user_actions(user, csrf)) }
         }
@@ -431,12 +448,13 @@ fn user_row(user: &UserRow<'_>, csrf: &str) -> Markup {
 /// neither, only the word "Erased".
 fn user_actions(user: &UserRow<'_>, csrf: &str) -> Markup {
     html! {
-        @if user.erased {
+        @if user.standing == Standing::Erased {
             span class="muted" { "Erased" }
         } @else {
             a class="btn btn-default" href=(format!("/admin/users/{}/data", encode_segment(user.handle)))
                 aria-label=(format!("Personal data: {}", user.handle)) { "Data" }
             (role_button(user, csrf))
+            (access_button(user, csrf))
         }
     }
 }
@@ -447,6 +465,24 @@ fn role_badge(admin: bool) -> Markup {
             span class="badge badge-admin" { (icons::shield()) span { "Administrator" } }
         } @else {
             span class="muted" { "Member" }
+        }
+    }
+}
+
+/// The form that suspends an account or lets it in again. Nobody suspends themselves.
+fn access_button(user: &UserRow<'_>, csrf: &str) -> Markup {
+    let (action, value, class) = if user.standing == Standing::Suspended {
+        ("Let in again", "1", "btn btn-default")
+    } else {
+        ("Suspend", "0", "btn btn-danger")
+    };
+    html! {
+        @if !user.is_self {
+            form method="post" action=(format!("/admin/users/{}/access", user.handle)) class="inline-form" {
+                (hidden_input("csrf", csrf))
+                (hidden_input("access", value))
+                button type="submit" class=(class) aria-label=(format!("{action}: {}", user.handle)) { (action) }
+            }
         }
     }
 }

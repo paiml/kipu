@@ -133,7 +133,7 @@ fn the_url_keeps_existing_query_parameters_and_escapes_values() {
     let endpoint =
         Url::parse("https://id.example.org/authorize?prompt=login&audience=a%20b").unwrap();
     let flow = attempt(Purpose::SignIn);
-    let url = authorization_url(endpoint, &config(), &flow, REDIRECT);
+    let url = authorization_url(endpoint, &config(), &flow, REDIRECT, true);
     assert!(url.starts_with("https://id.example.org/authorize?prompt=login&audience=a%20b&"));
     assert!(url.contains(
         "redirect_uri=https%3A%2F%2Fkipu.example.org%2Flogin%2Foidc%2Fcallback%3Fx%3D1%26y%3D2"
@@ -148,7 +148,7 @@ fn the_url_keeps_existing_query_parameters_and_escapes_values() {
     assert_eq!(pairs["response_type"], "code");
     assert_eq!(pairs["client_id"], "kipu app");
     assert_eq!(pairs["redirect_uri"], REDIRECT);
-    assert_eq!(pairs["scope"], "openid profile email");
+    assert_eq!(pairs["scope"], "openid profile email offline_access");
     assert_eq!(pairs["state"], flow.state);
     assert_eq!(pairs["nonce"], flow.nonce);
     assert_eq!(pairs["code_challenge"], flow.challenge());

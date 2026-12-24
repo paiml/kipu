@@ -4,6 +4,7 @@
 //! [`serve`] runs the whole server. [`router`] builds the routes for tests and embedding.
 
 pub mod admin;
+mod admin_access;
 mod admin_data_pages;
 mod admin_roles;
 mod admin_storage;
@@ -55,6 +56,7 @@ mod explore;
 mod fsck;
 mod gc;
 mod history;
+mod identity_pages;
 mod job_pages;
 mod jobs_api;
 mod key_pages;
@@ -66,7 +68,9 @@ mod model_pages;
 mod models;
 mod moves;
 mod oidc_accounts;
+mod oidc_checks;
 mod oidc_flow;
+mod oidc_grant;
 mod oidc_jwt;
 mod oidc_pages;
 mod oidc_person;
@@ -143,6 +147,8 @@ mod oidc_accounts_tests;
 
 #[cfg(test)]
 mod oidc_attack_tests;
+#[cfg(test)]
+mod oidc_checks_tests;
 #[cfg(test)]
 mod oidc_flow_tests;
 #[cfg(test)]

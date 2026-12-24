@@ -92,6 +92,7 @@ Access is decided by three inputs: who the caller is, the role they hold on the 
 
 - **Accounts** sign in with a password (Argon2id). A browser session is an `HttpOnly` cookie whose stored form is a hash, and every state-changing form carries a CSRF value. Repeated failures throttle a handle.
 - **External sign-in** uses OpenID Connect: the authorization code flow with PKCE, a state and a nonce. ID tokens are accepted only with an RS256 or ES256 signature from the service's published keys. An account is linked to the issuer and subject of a person, never to an email address or a name, and linking asks for the account's password. An attempt is carried by a signed cookie that lasts ten minutes, so the server stores nothing for it. Memberships that follow the service's groups are marked as such, and one made or changed by hand is left alone.
+- **Removal** reaches every way in. A suspension deletes the sessions and API tokens of the account in the transaction that suspends it, and each request checks that the account is active. For people of the sign-in service, the server redeems their refresh token every few minutes: `invalid_grant` suspends the account, and an account that nobody confirmed for a day is refused on every request. Refresh tokens are encrypted with a key made from the client secret, and backups leave them out.
 - **API tokens** are `kipu_` plus random bytes, shown once and stored only as a SHA-256. Each has scopes (`models:read`, `models:write`, `models:admin`, `orgs:read`, `orgs:admin`, `tokens:manage`), an expiry and instant revocation.
 - **Visibility** is one of Public, View-only, Internal and Private. A repository is Private by default, and a caller without access gets `404`, not `403`, so its existence is not revealed. View-only lets anyone read the card, tree and history, but serves no file bytes except small text files and the images the card shows.
 - **Organizations** own a namespace and have members, each an owner, a maintainer or a member (see the table below). An account joins by accepting an invitation, which is sent to its handle, or through a group of the external sign-in service. An organization always keeps one owner whose account is active, and it can be deleted only when it has no models, soft-deleted ones included.
@@ -145,7 +146,7 @@ People who may push can edit a model's `README.md` in the browser at `/models/{n
 - Names, revisions and paths are validated and normalized against traversal.
 - A listener on a non-loopback address needs TLS in front of it.
 - Private signing keys never reach the server. Text that could be one is refused and not shown back.
-- Passwords and tokens are never stored in a recoverable form, and storage credentials come from environment variables or files, never from the database.
+- Passwords and API tokens are never stored in a recoverable form, and storage credentials come from environment variables or files, never from the database.
 
 ## Quality
 
