@@ -16,10 +16,13 @@ use serde_json::json;
 
 use crate::api_json::ApiJson;
 use crate::auth::{Auth, Principal};
+use crate::blob_locks::BlobLock;
 use crate::history::{self, HistoryError};
 use crate::models::api_principal;
 use crate::problem::ProblemKind;
-use crate::repo_auth::{api_problem, authorize, record_audit, store_failed, Refusal};
+use crate::repo_auth::{
+    api_problem, authorize, owns_namespace, record_audit, store_failed, Refusal,
+};
 use crate::state::AppState;
 
 /// Longest reason, in characters, after trimming.
@@ -198,7 +201,7 @@ async fn blob_size(state: &AppState, repo: &Repo, digest: Digest) -> u64 {
 }
 
 /// The preview of a purge: the blob, its size and which repositories hold it. The caller sees
-/// only the repositories in their own namespace, unless they administer the instance.
+/// only the repositories in a namespace they own, unless they administer the instance.
 async fn describe(
     state: &AppState,
     principal: &Principal,
@@ -210,7 +213,7 @@ async fn describe(
         .await
         .map_err(|err| store_failed(state, "listing blob holders", &err))?;
     let sees =
-        |namespace: &str| principal.account.instance_admin || principal.account.handle == namespace;
+        |namespace: &str| principal.account.instance_admin || owns_namespace(principal, namespace);
     let (shown, hidden): (Vec<_>, Vec<_>) = holders.into_iter().partition(|(ns, _)| sees(ns));
     Ok(PurgeResponse {
         blake3: target.digest,
@@ -219,6 +222,46 @@ async fn describe(
         hidden_repositories: u32::try_from(hidden.len()).unwrap_or(u32::MAX),
         purged: false,
     })
+}
+
+/// Take the lock of the blob on every backend that holds it. The backends are locked by name, so
+/// two purges of the same blob cannot wait for each other.
+async fn lock_everywhere(
+    state: &AppState,
+    digest: Digest,
+) -> Result<Vec<(String, BlobLock)>, Response> {
+    let mut backends = state
+        .meta
+        .blob_backends(digest)
+        .await
+        .map_err(|err| store_failed(state, "listing blob locations", &err))?;
+    backends.sort_unstable();
+    let mut locked = Vec::with_capacity(backends.len());
+    for name in backends {
+        let lock = state.blob_locks.lock(&name, digest).await;
+        locked.push((name, lock));
+    }
+    Ok(locked)
+}
+
+/// Delete the bytes from every locked backend. A backend that the configuration does not
+/// name, or a delete that fails, stops the purge before anything is marked.
+async fn delete_everywhere(
+    state: &AppState,
+    digest: Digest,
+    locked: &[(String, BlobLock)],
+) -> Result<(), Response> {
+    for (name, _) in locked {
+        let Some(store) = state.blobs.get(name) else {
+            tracing::error!(backend = %name, "purge needs a backend that the configuration does not define");
+            return Err(Refusal::internal().into_api(state));
+        };
+        store.delete(&digest).await.map_err(|err| {
+            tracing::error!(error = %err, backend = %name, "deleting purged bytes failed");
+            Refusal::internal().into_api(state)
+        })?;
+    }
+    Ok(())
 }
 
 /// Delete the bytes, tombstone the blob and audit it. A blob that was purged before stays as it
@@ -230,10 +273,8 @@ async fn remove(
     target: Target,
     reason: &str,
 ) -> Result<(), Response> {
-    state.blobs.delete(&target.digest).await.map_err(|err| {
-        tracing::error!(error = %err, "deleting purged bytes failed");
-        Refusal::internal().into_api(state)
-    })?;
+    let locked = lock_everywhere(state, target.digest).await?;
+    delete_everywhere(state, target.digest, &locked).await?;
     let refuse = state.config.limits.refuse_purged_reupload;
     let now = timestamp::now_rfc3339();
     let removed = state

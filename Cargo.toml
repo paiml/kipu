@@ -46,6 +46,7 @@ pulldown-cmark = { version = "0.13", default-features = false, features = ["html
 rand = "0.8"
 saphyr = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
+rusty-s3 = { version = "0.12", default-features = false, features = ["full", "rustcrypto"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
@@ -89,3 +90,11 @@ too_many_lines = "warn"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# Password hashing is slow by design, and many times slower without optimization. Nearly every API
+# test signs someone in, so the hashing crates are optimized in development and test builds too.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

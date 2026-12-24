@@ -32,9 +32,10 @@ pub(crate) fn routes() -> Router<AppState> {
 }
 
 /// A refusal with a message built at run time.
+#[derive(Debug)]
 pub(crate) struct Reject {
-    kind: ProblemKind,
-    detail: String,
+    pub(crate) kind: ProblemKind,
+    pub(crate) detail: String,
 }
 
 impl Reject {
@@ -73,14 +74,22 @@ async fn commit(
         Ok(principal) => principal,
         Err(response) => return response,
     };
-    let body = match crate::commit_changes::resolve(&state, &repo, &principal, body).await {
-        Ok(body) => body,
-        Err(reject) => return reject.into_api(&state),
-    };
-    match prepare(&principal, body) {
-        Ok(prepared) => publish(&state, &repo, &principal, prepared).await,
+    match commit_as(&state, &repo, &principal, body).await {
+        Ok(result) => (StatusCode::CREATED, Json(result)).into_response(),
         Err(reject) => reject.into_api(&state),
     }
+}
+
+/// Commit `body` to `repo` in the name of `principal`, who must already be allowed to push.
+pub(crate) async fn commit_as(
+    state: &AppState,
+    repo: &Repo,
+    principal: &Principal,
+    body: CommitBody,
+) -> Result<CommitResult, Reject> {
+    let body = crate::commit_changes::resolve(state, repo, principal, body).await?;
+    let prepared = prepare(principal, body)?;
+    publish(state, repo, principal, &prepared).await
 }
 
 /// Check the body against the caller and the rules of a manifest.
@@ -176,8 +185,8 @@ async fn publish(
     state: &AppState,
     repo: &Repo,
     principal: &Principal,
-    prepared: Prepared,
-) -> Response {
+    prepared: &Prepared,
+) -> Result<CommitResult, Reject> {
     let request = CommitRequest {
         repo_id: repo.id,
         ref_name: prepared.ref_name.clone(),
@@ -189,15 +198,19 @@ async fn publish(
         entries: entry_rows(&prepared.manifest),
     };
     match state.meta.commit_revision(request).await {
-        Ok(previous) => committed(state, repo, principal, &prepared, previous).await,
-        Err(MetaError::RefMoved { current }) => moved(state, &prepared, current),
-        Err(MetaError::Invalid(detail)) => {
-            api_problem(state, ProblemKind::ManifestNotCanonical, detail)
+        Ok(previous) => {
+            audit_push(state, repo, principal, prepared).await;
+            Ok(result_of(prepared, previous))
         }
-        Err(MetaError::NotFound) => api_problem(state, ProblemKind::NotFound, "No such model."),
+        Err(MetaError::RefMoved { current }) => moved(prepared, current),
+        Err(MetaError::Invalid(detail)) => {
+            Err(Reject::new(ProblemKind::ManifestNotCanonical, detail))
+        }
+        Err(MetaError::NotFound) => Err(Reject::new(ProblemKind::NotFound, "No such model.")),
         Err(err) => {
             tracing::error!(error = %err, "committing a revision failed");
-            Refusal::internal().into_api(state)
+            let refusal = Refusal::internal();
+            Err(Reject::new(refusal.kind, refusal.detail))
         }
     }
 }
@@ -219,13 +232,7 @@ fn entry_rows(manifest: &Manifest) -> Vec<EntryRow> {
         .collect()
 }
 
-async fn committed(
-    state: &AppState,
-    repo: &Repo,
-    principal: &Principal,
-    prepared: &Prepared,
-    previous: Option<Digest>,
-) -> Response {
+async fn audit_push(state: &AppState, repo: &Repo, principal: &Principal, prepared: &Prepared) {
     let detail = format!(
         "{{\"ref\":\"{}\",\"revision\":\"{}\"}}",
         prepared.ref_name, prepared.revision
@@ -242,31 +249,31 @@ async fn committed(
     {
         tracing::error!(error = %err, "writing the model.push audit event failed");
     }
-    created(prepared, previous)
 }
 
-fn created(prepared: &Prepared, previous: Option<Digest>) -> Response {
-    let result = CommitResult {
+fn result_of(prepared: &Prepared, previous: Option<Digest>) -> CommitResult {
+    CommitResult {
         revision: prepared.revision,
         ref_name: prepared.ref_name.clone(),
         previous,
-    };
-    (StatusCode::CREATED, Json(result)).into_response()
+    }
 }
 
 /// The branch is not where the client expected. When it already points at this very revision the
 /// commit is a retry of one that succeeded, and it gets the same answer again.
-fn moved(state: &AppState, prepared: &Prepared, current: Option<Digest>) -> Response {
+fn moved(prepared: &Prepared, current: Option<Digest>) -> Result<CommitResult, Reject> {
     if current == Some(prepared.revision) {
-        return created(prepared, prepared.manifest.parents.first().copied());
+        return Ok(result_of(
+            prepared,
+            prepared.manifest.parents.first().copied(),
+        ));
     }
     let shown = current.map_or_else(|| "missing".to_owned(), |head| head.to_string());
     let expected = prepared
         .expected_head
         .map_or_else(|| "missing".to_owned(), |head| head.to_string());
-    api_problem(
-        state,
+    Err(Reject::new(
         ProblemKind::RefMoved,
         format!("{} is at {shown}, expected {expected}", prepared.ref_name),
-    )
+    ))
 }

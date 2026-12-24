@@ -49,7 +49,7 @@ fn the_landing_page_has_a_hero_with_the_search_form_and_no_explore_heading() {
     let out = landing_page(None, &[row("ada/a", Visibility::Public)]).into_string();
     assert_document_rules(&out);
     let hero = out.split("class=\"container\"").next().expect("hero first");
-    assert!(hero.contains("class=\"hero-canvas\" data-particles aria-hidden=\"true\""));
+    assert!(hero.contains("class=\"void-dust\" data-void-dust aria-hidden=\"true\""));
     assert!(
         !hero.contains("Search</button>"),
         "typing or Enter searches: there is no button"

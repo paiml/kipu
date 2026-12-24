@@ -2,11 +2,19 @@
 //! Kipu binary: server and command-line client.
 
 mod cli;
+mod cli_jobs;
 mod cli_lifecycle;
+mod cli_orgs;
 mod commands;
+mod commands_jobs;
 mod commands_lifecycle;
+mod commands_orgs;
+#[cfg(test)]
+mod jobs_tests;
 #[cfg(test)]
 mod lifecycle_tests;
+#[cfg(test)]
+mod orgs_tests;
 mod output;
 mod remote;
 #[cfg(test)]

@@ -11,6 +11,7 @@ use kipu_meta::Repo;
 use kipu_web::catalog::{self, CatalogView};
 use kipu_web::components::ModelRow;
 use kipu_web::layout::Viewer;
+use kipu_web::orgs::OrgProfileView;
 use kipu_web::pages;
 
 use crate::auth::Auth;
@@ -139,13 +140,16 @@ fn rows_of<'a>(entries: &'a [Entry], texts: &'a [Text]) -> Vec<ModelRow<'a>> {
         .collect()
 }
 
-/// The page of one namespace: its models, or a note when it has none the caller can see.
+/// The page of one namespace: its profile when it is an organization, then its models, or a note
+/// when it has none the caller can see. A signed-in view names what only this person may see, so
+/// no shared cache keeps it.
 pub(crate) async fn namespace_response(
     state: &AppState,
     auth: &Auth,
     headers: &HeaderMap,
     namespace: &str,
     repos: &[Repo],
+    profile: Option<&OrgProfileView<'_>>,
 ) -> Response {
     let mut entries = entries_of(state, repos.to_vec()).await;
     read_meta(state, &mut entries).await;
@@ -156,6 +160,13 @@ pub(crate) async fn namespace_response(
         None => (String::new(), None),
     };
     let viewer = auth.0.as_ref().map(|principal| principal.viewer(&csrf));
-    let html = pages::namespace_page(viewer.as_ref(), namespace, &rows).into_string();
-    html_with_optional_cookie(StatusCode::OK, html, set_cookie)
+    let html = pages::namespace_page(viewer.as_ref(), namespace, &rows, profile).into_string();
+    let mut response = html_with_optional_cookie(StatusCode::OK, html, set_cookie);
+    if auth.0.is_some() {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        );
+    }
+    response
 }

@@ -10,6 +10,8 @@ use crate::components::{
 };
 use crate::icons;
 use crate::layout::{self, Viewer};
+use crate::org_settings::{org_tabs, OrgSection};
+use crate::orgs::{profile_block, OrgProfileView};
 
 /// Page shown for an unknown route.
 #[must_use]
@@ -96,18 +98,24 @@ fn token_field() -> Field<'static> {
     }
 }
 
-/// The models of one namespace, or a blank slate when the viewer can see none.
+/// The models of one namespace, or a blank slate when the viewer can see none. `profile` is the
+/// organization's profile block, shown above the models; it is `None` for a person's namespace.
 #[must_use]
 pub fn namespace_page(
     viewer: Option<&Viewer<'_>>,
     namespace: &str,
     models: &[ModelRow<'_>],
+    profile: Option<&OrgProfileView<'_>>,
 ) -> Markup {
     layout::page_for(
         viewer,
         namespace,
         html! {
             (page_title(namespace))
+            @if let Some(profile) = profile {
+                (org_tabs(profile.handle, OrgSection::Models, runs_org(viewer, profile)))
+                (profile_block(profile))
+            }
             @if models.is_empty() {
                 (blank_slate(
                     &icons::globe(),
@@ -120,6 +128,12 @@ pub fn namespace_page(
             }
         },
     )
+}
+
+/// Whether the viewer may open the settings of an organization: an owner or an instance
+/// administrator.
+fn runs_org(viewer: Option<&Viewer<'_>>, profile: &OrgProfileView<'_>) -> bool {
+    profile.role == Some("owner") || viewer.is_some_and(|viewer| viewer.instance_admin)
 }
 
 /// Primary action that returns to the front page.
@@ -178,6 +192,37 @@ mod tests {
         let out = error_page(400, "Bad", "<img src=x onerror=alert(1)>").into_string();
         assert!(!out.contains("<img src=x"));
         assert!(out.contains("&lt;img src=x"));
+    }
+
+    #[test]
+    fn a_person_namespace_has_no_profile_block() {
+        let out = namespace_page(None, "ada", &[], None).into_string();
+        assert!(!out.contains("org-profile"));
+        assert!(out.contains("No models to show"));
+    }
+
+    #[test]
+    fn an_organization_profile_sits_above_its_models() {
+        let profile = OrgProfileView {
+            handle: "acme",
+            display_name: Some("Acme"),
+            description: None,
+            website: None,
+            role: None,
+        };
+        let out = namespace_page(None, "acme", &[], Some(&profile)).into_string();
+        let block = out.find("org-profile").expect("profile block");
+        let empty = out.find("No models to show").expect("blank slate");
+        assert!(block < empty);
+        assert!(out.contains(">Acme<") || out.contains("Acme</strong>"));
+        assert!(out.contains("href=\"/orgs/acme/members\""));
+        assert!(!out.contains("/orgs/acme/settings"));
+        let owner = OrgProfileView {
+            role: Some("owner"),
+            ..profile
+        };
+        let out = namespace_page(None, "acme", &[], Some(&owner)).into_string();
+        assert!(out.contains("href=\"/orgs/acme/settings\""));
     }
 
     #[test]

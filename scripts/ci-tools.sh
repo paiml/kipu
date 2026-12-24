@@ -12,6 +12,7 @@
 #   scripts/ci-tools.sh pinned TOOL...           fetch the prebuilt release this repository pins
 #                                                (pmat, cargo-llvm-cov)
 #   scripts/ci-tools.sh cancel-run               cancel this workflow run (fail fast)
+#   scripts/ci-tools.sh memory-tmp CMD...        run a command with its temporary files in memory
 #
 # `ensure` installs into a per-version directory under $KIPU_CI_TOOLS (default
 # ~/.cache/kipu-ci/tools) and adds its bin directory to $GITHUB_PATH, so a later step sees it. A
@@ -26,7 +27,7 @@
 set -euo pipefail
 
 usage() {
-    sed -n '4,16p' "$0" >&2
+    sed -n '4,17p' "$0" >&2
     exit 2
 }
 
@@ -112,6 +113,23 @@ cancel_run() {
     echo "cancelled run $GITHUB_RUN_ID"
 }
 
+# The tests write many small databases and blobs, and every write is synced to disk. On a runner
+# with a slow or busy disk that takes most of the time, and the files are thrown away anyway. The
+# whole suite needs about 250 MB. A container often has only 64 MB in /dev/shm: with less than 2 GB
+# free there, the command runs with the usual temporary directory.
+memory_tmp() {
+    local shm="${KIPU_CI_SHM:-/dev/shm}" dir free
+    free="$(df --output=avail -k "$shm" 2>/dev/null | tail -n 1)" || free=0
+    if [ "${free:-0}" -lt 2097152 ] || ! dir="$(mktemp -d "$shm/kipu-ci.XXXXXX" 2>/dev/null)"; then
+        echo "temporary files: usual directory, too little room in $shm"
+        "$@"
+        return
+    fi
+    echo "temporary files: $dir"
+    trap "rm -rf '$dir'" EXIT
+    TMPDIR="$dir" "$@"
+}
+
 pinned() {
     local tool
     for tool in "$@"; do
@@ -138,6 +156,7 @@ case "$action" in
     ensure) [ $# -eq 3 ] || usage; ensure "$@" ;;
     fetch) [ $# -eq 4 ] || usage; fetch "$@" ;;
     cancel-run) [ $# -eq 0 ] || usage; cancel_run ;;
+    memory-tmp) [ $# -ge 1 ] || usage; memory_tmp "$@" ;;
     pinned) [ $# -ge 1 ] || usage; pinned "$@" ;;
     *) usage ;;
 esac

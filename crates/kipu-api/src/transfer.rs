@@ -35,7 +35,8 @@ use crate::state::AppState;
 const SESSION_SECONDS: i64 = 24 * 60 * 60;
 /// Most files in one preupload request.
 const MAX_FILES: usize = 200_000;
-const PURGED_UPLOAD_DETAIL: &str = "These bytes were removed and cannot be uploaded again.";
+pub(crate) const PURGED_UPLOAD_DETAIL: &str =
+    "These bytes were removed and cannot be uploaded again.";
 
 /// The routes of this module.
 pub(crate) fn routes() -> Router<AppState> {
@@ -148,11 +149,11 @@ async fn negotiate(
 /// Refuse the whole request when a declared blob was purged and may not be uploaded again.
 async fn refuse_purged(state: &AppState, blobs: &[Blob]) -> Result<(), Response> {
     for blob in blobs {
-        let stone = state.meta.tombstone(blob.blake3).await.map_err(|err| {
+        let refused = purge_refuses(state, blob.blake3).await.map_err(|err| {
             tracing::error!(error = %err, "tombstone lookup failed");
             Refusal::internal().into_api(state)
         })?;
-        if stone.is_some_and(|stone| stone.refuse_reupload) {
+        if refused {
             return Err(api_problem(
                 state,
                 ProblemKind::Purged,
@@ -163,21 +164,38 @@ async fn refuse_purged(state: &AppState, blobs: &[Blob]) -> Result<(), Response>
     Ok(())
 }
 
-/// Whether the blob is already stored on the repository's backend with the declared size.
+/// Whether the blob was purged and its tombstone refuses a new upload of the same bytes.
+pub(crate) async fn purge_refuses(
+    state: &AppState,
+    blake3: Digest,
+) -> Result<bool, kipu_meta::MetaError> {
+    let stone = state.meta.tombstone(blake3).await?;
+    Ok(stone.is_some_and(|stone| stone.refuse_reupload))
+}
+
+/// Whether the blob is already stored on the repository's backend with the declared size. A copy
+/// on another backend does not count: the bytes must be uploaded for this repository.
 async fn known_blob(state: &AppState, repo: &Repo, blob: &Blob) -> Result<bool, Response> {
     let record = state.meta.get_blob(blob.blake3).await.map_err(|err| {
         tracing::error!(error = %err, "blob lookup failed");
         Refusal::internal().into_api(state)
     })?;
-    match record {
-        Some(found) if found.size != blob.size => Err(api_problem(
+    if record.is_some_and(|found| found.size != blob.size) {
+        return Err(api_problem(
             state,
             ProblemKind::InvalidRequest,
             format!("Blob {} is stored with a different size.", blob.blake3),
-        )),
-        Some(found) => Ok(found.backend == repo.storage_backend),
-        None => Ok(false),
+        ));
     }
+    let here = state
+        .meta
+        .blob_on(blob.blake3, &repo.storage_backend)
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, "blob location lookup failed");
+            Refusal::internal().into_api(state)
+        })?;
+    Ok(here.is_some())
 }
 
 /// The open session for this blob, or a new one.

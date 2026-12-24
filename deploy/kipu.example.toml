@@ -4,8 +4,8 @@
 # Install as /etc/kipu/kipu.toml. The systemd unit (deploy/kipu.service) reads it
 # from there; the container image expects it mounted at the same path (Dockerfile).
 #
-# Status: `kipu serve` reads data_dir, [server], [database] and [storage.<name>]
-# with kind = "local". The s3 and smb kinds are refused at startup. [bootstrap]
+# Status: `kipu serve` reads data_dir, [server], [database], [limits], [gc] and [storage.<name>]
+# with kind = "local" or "s3". The smb kind is refused at startup. [bootstrap]
 # is read at startup and does what `kipu admin bootstrap` does.
 
 # Runtime state directory. The first-run unlock token is written to
@@ -36,19 +36,43 @@ soft_delete_days = 30
 # Refuse to accept bytes again after an administrator purged them.
 refuse_purged_reupload = true
 
+# Garbage collection. A run once a day looks for files and revisions that nothing uses any more.
+[gc]
+# Days something must have been unused before it may be removed. Default 7.
+grace_days = 7
+# true lets the daily run remove what is due. With false, an administrator removes it with
+# `kipu gc --confirm` or on the Maintenance page. Default false.
+automatic = false
+
 # Blob backends. The default backend is used unless a repository names another.
 # Blobs are written beneath `root` as {root}/blobs/blake3/... with temporary files in
-# {root}/tmp. Setting root to data_dir avoids a doubled "blobs/blobs" path.
+# {root}/tmp. No two backends, and no two Kipu servers, may share a location. Setting root to data_dir avoids a doubled "blobs/blobs" path.
 [storage.default]
 kind = "local"
 root = "/var/lib/kipu"
 
-# planned: S3-compatible backend. Credentials come from an environment variable
-# or a file, never from the database.
+# S3-compatible backend. Credentials come from an environment variable or a file,
+# never from this file or the database. The variable or file holds
+# ACCESS_KEY:SECRET_KEY on one line. It is read at startup.
+# A repository chooses a backend when it is created (kipu model create --storage archive).
+# Remove the leading "# " from the settings below to use it.
 # [storage.archive]
 # kind = "s3"
+# Required: http:// or https:// with a host, and no path, query or user information.
 # endpoint = "https://s3.example.internal"
+# Required: the bucket that holds the blobs.
 # bucket = "models"
+# Signing region. Default "us-east-1".
+# region = "us-east-1"
+# Key prefix under the bucket. Default "" (the bucket root).
+# prefix = ""
+# true addresses the bucket in the path (most self-hosted servers), false in the host name.
+# Default true.
+# path_style = true
+# Size of one upload part in MiB, from 5 to 1024. A blob too large for 10,000 parts
+# at this size gets larger later parts. Default 32.
+# part_size_mib = 32
+# Required: env:NAME for an environment variable, or file:/absolute/path.
 # credentials = "env:KIPU_ARCHIVE_S3"
 
 # planned: SMB backend.

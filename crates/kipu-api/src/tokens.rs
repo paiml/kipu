@@ -21,12 +21,11 @@ use serde_json::json;
 
 use crate::auth::{Auth, Principal, TOKEN_PREFIX};
 use crate::csrf;
-use crate::http::{html_with_optional_cookie, respond_problem, see_other_with_cookies};
-use crate::problem::ProblemKind;
+use crate::http::{html_with_optional_cookie, see_other_with_cookies};
 use crate::session;
 use crate::settings::{
-    audit, browser_post, browser_principal, field_pairs, internal_failure, no_store, store_failure,
-    BrowserPost, EMPTY_DETAIL,
+    audit, browser_post, browser_principal, field_pairs, internal_failure, no_store,
+    page_not_found, store_failure, BrowserPost, EMPTY_DETAIL,
 };
 use crate::state::AppState;
 use crate::validate::FieldError;
@@ -97,12 +96,12 @@ impl std::fmt::Debug for Fields {
     }
 }
 
-/// Read a settings form body of at most [`MAX_FORM_BYTES`] bytes.
-pub async fn read_form(body: Body) -> Result<Fields, FormError> {
-    let bytes = axum::body::to_bytes(body, MAX_FORM_BYTES)
+/// Read a form body of at most `limit` bytes.
+pub(crate) async fn read_form_up_to(body: Body, limit: usize) -> Result<Fields, FormError> {
+    let bytes = axum::body::to_bytes(body, limit)
         .await
         .map_err(|_| FormError::Unreadable)?;
-    parse_form(&bytes)
+    parse_pairs(&bytes)
 }
 
 /// Parse an `application/x-www-form-urlencoded` body. Pairs are split on `&`, names from values
@@ -112,6 +111,10 @@ pub fn parse_form(bytes: &[u8]) -> Result<Fields, FormError> {
     if bytes.len() > MAX_FORM_BYTES {
         return Err(FormError::Unreadable);
     }
+    parse_pairs(bytes)
+}
+
+fn parse_pairs(bytes: &[u8]) -> Result<Fields, FormError> {
     bytes
         .split(|byte| *byte == b'&')
         .filter(|pair| !pair.is_empty())
@@ -491,12 +494,12 @@ pub async fn revoke_submit(
         Err(response) => return response,
     };
     let Ok(token_id) = EntityId::parse_as(IdKind::Token, &id) else {
-        return not_found(&state, &uri, &headers);
+        return page_not_found(&state, &uri, &headers, NOT_FOUND_DETAIL);
     };
     let owner = owner_of(&principal);
     match state.meta.revoke_token(&owner, token_id).await {
         Ok(true) => revoked(&state, &uri, &headers, &owner, token_id).await,
-        Ok(false) => not_found(&state, &uri, &headers),
+        Ok(false) => page_not_found(&state, &uri, &headers, NOT_FOUND_DETAIL),
         Err(err) => store_failure(&state, &uri, &headers, &err),
     }
 }
@@ -522,15 +525,4 @@ async fn revoked(
         Ok(()) => see_other_with_cookies(TOKENS_PATH, &[]),
         Err(err) => store_failure(state, uri, headers, &err),
     }
-}
-
-/// The 404 answer for a token that is not the caller's, or does not exist.
-fn not_found(state: &AppState, uri: &Uri, headers: &HeaderMap) -> Response {
-    respond_problem(
-        state,
-        uri.path(),
-        headers,
-        ProblemKind::NotFound,
-        NOT_FOUND_DETAIL,
-    )
 }

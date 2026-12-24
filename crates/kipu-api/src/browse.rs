@@ -192,7 +192,16 @@ async fn resolve(
         }
     };
     match admit(&state, &access, &located).await {
-        Ok(()) => serve(&state, &located.entry, located.revision, &headers).await,
+        Ok(()) => {
+            serve(
+                &state,
+                access.repo(),
+                &located.entry,
+                located.revision,
+                &headers,
+            )
+            .await
+        }
         Err(refusal) => deny(refusal.kind, refusal.detail),
     }
 }
@@ -200,7 +209,7 @@ async fn resolve(
 /// Check that the file may be served: View-only rules first, then whether it was purged.
 async fn admit(state: &AppState, access: &Access, located: &Located) -> Result<(), Refusal> {
     if let Access::ViewOnly(_, refusal) = access {
-        if !view_only::may_read(state, &located.entry, &located.rows).await {
+        if !view_only::may_read(state, access.repo(), &located.entry, &located.rows).await {
             return Err(*refusal);
         }
     }
@@ -250,6 +259,7 @@ async fn locate(
 /// Stream the blob of `entry`, whole or a range of it.
 async fn serve(
     state: &AppState,
+    repo: &Repo,
     entry: &EntryRow,
     revision: Digest,
     headers: &HeaderMap,
@@ -262,7 +272,11 @@ async fn serve(
         return range_not_satisfiable(&etag, entry.size);
     };
     let window = range.clone().unwrap_or(0..entry.size);
-    let stream = match state.blobs.get(&entry.blake3, range.clone()).await {
+    let store = match state.blobs_of(repo) {
+        Ok(store) => store,
+        Err(refusal) => return refusal.into_api(state),
+    };
+    let stream = match store.get(&entry.blake3, range.clone()).await {
         Ok(stream) => stream,
         Err(StorageError::NotFound(_)) => {
             return api_problem(state, ProblemKind::Purged, PURGED);

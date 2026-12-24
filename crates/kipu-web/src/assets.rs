@@ -19,9 +19,14 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
         include_bytes!("../assets/search.js"),
     ),
     (
-        "particles.js",
+        "landing.js",
         "text/javascript; charset=utf-8",
-        include_bytes!("../assets/particles.js"),
+        include_bytes!("../assets/landing.js"),
+    ),
+    (
+        "void-dust.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../assets/void-dust.js"),
     ),
     (
         "plex-sans.woff2",
@@ -37,6 +42,11 @@ const ASSETS: &[(&str, &str, &[u8])] = &[
         "newsreader.woff2",
         "font/woff2",
         include_bytes!("../assets/newsreader.woff2"),
+    ),
+    (
+        "card-editor.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../assets/card-editor.js"),
     ),
     (
         "uploader.js",
@@ -99,6 +109,21 @@ pub fn asset(path: &str) -> Option<(&'static str, &'static [u8])> {
 mod tests {
     use super::*;
 
+    /// The embedded files that are text.
+    const TEXT_ASSETS: [&str; 11] = [
+        "style.css",
+        "theme.js",
+        "landing.js",
+        "void-dust.js",
+        "search.js",
+        "card-editor.js",
+        "logo.svg",
+        "logo-dark.svg",
+        "logo-animated.svg",
+        "logo-dark-animated.svg",
+        "favicon.svg",
+    ];
+
     #[test]
     fn every_listed_asset_has_content() {
         for &(name, content_type, _) in ASSETS {
@@ -111,20 +136,8 @@ mod tests {
     #[test]
     fn all_expected_files_are_embedded() {
         let names: Vec<&str> = ASSETS.iter().map(|(name, _, _)| *name).collect();
-        let expected = [
-            "style.css",
-            "theme.js",
-            "particles.js",
-            "search.js",
-            "logo.svg",
-            "logo-dark.svg",
-            "logo-animated.svg",
-            "logo-dark-animated.svg",
-            "favicon.svg",
-            "favicon.ico",
-            "apple-touch-icon.png",
-        ];
-        for name in expected {
+        let binary = ["favicon.ico", "apple-touch-icon.png"];
+        for name in TEXT_ASSETS.into_iter().chain(binary) {
             assert!(names.contains(&name), "{name} is not embedded");
         }
     }
@@ -167,17 +180,7 @@ mod tests {
 
     #[test]
     fn text_and_svg_assets_name_no_remote_url() {
-        for name in [
-            "style.css",
-            "theme.js",
-            "particles.js",
-            "search.js",
-            "logo.svg",
-            "logo-dark.svg",
-            "logo-animated.svg",
-            "logo-dark-animated.svg",
-            "favicon.svg",
-        ] {
+        for name in TEXT_ASSETS {
             let (_, bytes) = asset(name).expect("asset must exist");
             let text = std::str::from_utf8(bytes).expect("text asset must be utf-8");
             let text = text.replace(crate::layout::SVG_NAMESPACE, "");

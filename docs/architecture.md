@@ -16,7 +16,7 @@ Kipu is one Rust binary that serves a web interface, a versioned JSON API and a 
 | --- | --- |
 | `kipu-core` | Digests, ids, roles, visibility, the manifest format, name and path rules, URL helpers and wire types. No I/O. |
 | `kipu-meta` | The `MetadataStore` trait, its SQLite implementation, migrations and a conformance suite any implementation must pass. |
-| `kipu-storage` | The `BlobStore` trait, the local backend and its conformance suite. |
+| `kipu-storage` | The `BlobStore` trait, the local and S3 backends and their shared conformance suite. |
 | `kipu-api` | The HTTP service (axum): authentication, the JSON API, the upload and download paths, and the page handlers. |
 | `kipu-web` | Server-rendered HTML (maud), the stylesheet and the small scripts the pages load. |
 | `kipu-wasm` | The hashing code the browser uploader runs, compiled to WebAssembly. |
@@ -25,7 +25,7 @@ Kipu is one Rust binary that serves a web interface, a versioned JSON API and a 
 
 ## Data model
 
-A model lives at `{namespace}/{name}`. Its pages are under `/models/{namespace}/{name}`; the JSON API is under `/api/v1/models/{namespace}/{name}`.
+A model lives at `{namespace}/{name}`. A namespace is an account's handle or an organization's. Its pages are under `/models/{namespace}/{name}`; the JSON API is under `/api/v1/models/{namespace}/{name}`.
 
 - A **revision** is an immutable manifest: a list of paths with their digests and sizes, a parent, an author and a message. Its id is the digest of the canonical manifest bytes.
 - A **reference** is a branch or tag pointing at a revision. Branches move only by an authorized push; a tag never moves.
@@ -34,6 +34,10 @@ A model lives at `{namespace}/{name}`. Its pages are under `/models/{namespace}/
 ## Storage
 
 Metadata lives in a database behind `MetadataStore`; blobs live in a named backend behind `BlobStore`. The local backend writes `{root}/blobs/blake3/{aa}/{bb}/{digest}`, through a temporary file that is hashed, synced and renamed into place, so a blob is never visible half written.
+
+The S3 backend writes `{prefix}blobs/blake3/{aa}/{digest}` to one bucket. Small blobs are sent in one request. Larger ones use a multipart upload that is completed only after the digest of all the bytes matched, and is aborted otherwise. Clients never talk to the bucket: uploads and downloads pass through the server, which checks permissions and digests on the way.
+
+Several backends can be configured. A repository is bound to one when it is created, and all its files live there. The database records which backends hold each blob, so the same file in two repositories on different backends is stored on both, and a purge removes it from every one of them.
 
 The traits are the contract for further backends. Each backend must pass the shared conformance suite, and the same suite runs against the in-memory and file-based SQLite stores.
 
@@ -54,20 +58,43 @@ A client names the protocol major version it speaks in the `Kipu-Protocol` heade
 Access is decided by three inputs: who the caller is, the role they hold on the repository, and the repository's visibility. The API enforces all three; the pages only reflect the result.
 
 - **Accounts** sign in with a password (Argon2id). A browser session is an `HttpOnly` cookie whose stored form is a hash, and every state-changing form carries a CSRF value. Repeated failures throttle a handle.
-- **API tokens** are `kipu_` plus random bytes, shown once and stored only as a SHA-256. Each has scopes (`models:read`, `models:write`, `models:admin`, `tokens:manage`), an expiry and instant revocation.
+- **API tokens** are `kipu_` plus random bytes, shown once and stored only as a SHA-256. Each has scopes (`models:read`, `models:write`, `models:admin`, `orgs:read`, `orgs:admin`, `tokens:manage`), an expiry and instant revocation.
 - **Visibility** is one of Public, View-only, Internal and Private. A repository is Private by default, and a caller without access gets `404`, not `403`, so its existence is not revealed. View-only lets anyone read the card, tree and history, but serves no file bytes except small text files and the images the card shows.
+- **Organizations** own a namespace and have members, each an owner, a maintainer or a member (see the table below). An account joins only by accepting an invitation, which is sent to its handle. An organization always keeps one owner whose account is active, and it can be deleted only when it has no models, soft-deleted ones included.
+- **Repository roles** are read, write and admin. An account or a team can be given one on a single repository, and the highest role counts. Teams belong to an organization and can hold roles only on its repositories; accounts outside the organization can be given a role directly. Roles are read from the database on every request, so taking one away works at once.
 - **Instance administrators** use `/admin`: totals, user management (add a user, grant or remove the administrator role) and the audit log. Nobody can change their own role, and the last administrator cannot be demoted. These pages accept a browser session only, never a token.
 
-Sign-ins, token and profile changes, visibility changes, deletions, purges and user-management actions are written to an audit log.
+What an organization role allows:
+
+| | Member | Maintainer | Owner |
+| --- | --- | --- | --- |
+| See the teams and who is in them | yes | yes | yes |
+| Create a model in the namespace | if the organization allows it | yes | yes |
+| Manage teams | no | yes | yes |
+| Invite, remove and change the role of people | no | yes, except owners | yes |
+| Edit the profile, delete the organization | no | no | yes |
+| Admin role on every model | no | no | yes |
+
+Maintainers and members see and change a private model only through a repository role. Whoever creates a model in an organization gets the admin role on it. Members can leave an organization or a team themselves, and leaving an organization removes the roles they held on its models. Each profile field and the member list has its own visibility: public, signed-in accounts or members.
+
+Sign-ins, token and profile changes, organization, team and access changes, visibility changes, deletions, purges, garbage collections that removed something, integrity checks that found damage and user-management actions are written to an audit log.
 
 ## Lifecycle
 
 - **Soft delete** hides a repository and keeps its name and data for a restore window.
 - **Purge** removes the bytes of one file from the blob store for good, records a tombstone, and refuses the same bytes on a later push by default.
+- **Garbage collection** removes revisions that no branch or tag leads to, and blobs that no revision lists. Reachability follows the parents of every revision, so history stays complete. A run first marks what is unused; only a mark older than the grace period allows a removal, and it is checked again in the transaction that gives the blob up. The database row goes before the bytes, so a crash leaves an unlisted file for the next run and never a listed file without bytes. A per-blob lock keeps a removal apart from an upload of the same bytes.
+- **Integrity check** compares each backend with the database and re-hashes the files. It only reports.
+
+Both run as jobs inside the server, one at a time. A job that was running when the server stopped is shown as interrupted.
 
 ## Web interface
 
-Pages are rendered on the server and work without JavaScript. Small scripts add the theme toggle, copy buttons, the browser uploader, the landing-page particles and live search. All assets are served from the same origin under a strict Content Security Policy: no inline script or style, no remote fonts or images. Light and dark themes follow the system setting and can be switched by hand. The `/models` page lists the models the caller may see, newest first, with a sidebar of categories, libraries, licenses and owners.
+Pages are rendered on the server and work without JavaScript. Small scripts add the theme toggle, copy buttons, the browser uploader, the live preview of the card editor, the landing-page dust background and live search. All assets are served from the same origin under a strict Content Security Policy: no inline script or style, no remote fonts or images. Light and dark themes follow the system setting and can be switched by hand. The `/models` page lists the models the caller may see, newest first, with a sidebar of categories, libraries, licenses and owners.
+
+### Model card editor
+
+People who may push can edit a model's `README.md` in the browser at `/models/{namespace}/{name}/edit`, either as a form (license, tags, languages and so on, and the Markdown body) or as plain text. The form rewrites only the lines of the fields that changed: comments, unknown keys, evaluation results and the order of the keys stay as they were. Front matter that the form cannot rewrite faithfully opens as text instead. Saving commits to the default branch like any push. If the branch moved in the meantime, nothing is saved and the page keeps what was typed.
 
 ## Security notes
 

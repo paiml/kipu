@@ -21,9 +21,9 @@ use crate::models::can_see;
 use crate::state::AppState;
 
 /// The card file at the top of a repository.
-const CARD_PATH: &str = "README.md";
+pub(crate) const CARD_PATH: &str = "README.md";
 /// Largest card that is read and rendered, in bytes.
-const MAX_CARD_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_CARD_BYTES: u64 = 1024 * 1024;
 /// Most safetensors files whose headers are read for a parameter count.
 const MAX_HEADER_FILES: usize = 16;
 
@@ -70,7 +70,7 @@ pub(crate) async fn load(
     let entries = meta_store.list_entries(repo.id, revision).await?;
     let manifest = history::load_manifest(meta_store, repo.id, revision).await?;
     let revision_count = meta_store.count_revisions(repo.id).await?;
-    let (outcome, card) = read_card(state, &entries, base_path).await;
+    let (outcome, card) = read_card(state, repo, &entries, base_path).await;
     let base_models = base_model_links(state, auth, &card.meta.base_model).await;
     Ok(CardData {
         outcome,
@@ -82,7 +82,7 @@ pub(crate) async fn load(
         revision_count,
         last_update: manifest.created_at,
         formats: format_counts(&entries),
-        tensors: tensor_summary(state, &entries).await,
+        tensors: tensor_summary(state, repo, &entries).await,
         base_models,
     })
 }
@@ -103,7 +103,7 @@ pub(crate) async fn card_meta(state: &AppState, repo: &Repo, revision: Digest) -
     else {
         return remember(state, revision, CardMeta::default());
     };
-    let Some(text) = read_text(state, &entry.blake3).await else {
+    let Some(text) = read_text(state, repo, &entry.blake3).await else {
         return Arc::new(CardMeta::default());
     };
     remember(state, revision, parse_card(&text).meta)
@@ -125,6 +125,7 @@ struct ReadCard {
 
 async fn read_card(
     state: &AppState,
+    repo: &Repo,
     entries: &[EntryRow],
     base_path: &str,
 ) -> (CardOutcome, ReadCard) {
@@ -139,7 +140,7 @@ async fn read_card(
     if entry.size > MAX_CARD_BYTES {
         return (CardOutcome::TooLarge, empty());
     }
-    let Some(text) = read_text(state, &entry.blake3).await else {
+    let Some(text) = read_text(state, repo, &entry.blake3).await else {
         return (CardOutcome::Missing, empty());
     };
     let card = parse_card(&text);
@@ -153,8 +154,9 @@ async fn read_card(
 }
 
 /// A stored blob as text, lossily decoded; `None` when it cannot be read.
-async fn read_text(state: &AppState, blake3: &Digest) -> Option<String> {
-    let stream = state.blobs.get(blake3, None).await.ok()?;
+pub(crate) async fn read_text(state: &AppState, repo: &Repo, blake3: &Digest) -> Option<String> {
+    let store = state.blobs_of(repo).ok()?;
+    let stream = store.get(blake3, None).await.ok()?;
     let bytes = collect(stream).await.ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -172,36 +174,42 @@ fn format_counts(entries: &[EntryRow]) -> Vec<(FileFormat, usize)> {
 
 /// Parameter count and data types from the headers of safetensors files, read with two small
 /// ranged reads each.
-async fn tensor_summary(state: &AppState, entries: &[EntryRow]) -> Option<TensorSummary> {
+async fn tensor_summary(
+    state: &AppState,
+    repo: &Repo,
+    entries: &[EntryRow],
+) -> Option<TensorSummary> {
     let mut total: Option<TensorSummary> = None;
     let files = entries
         .iter()
         .filter(|e| detect(&e.path) == FileFormat::Safetensors)
         .take(MAX_HEADER_FILES);
     for entry in files {
-        if let Some(summary) = header_summary(state, entry).await {
+        if let Some(summary) = header_summary(state, repo, entry).await {
             merge(total.get_or_insert_with(TensorSummary::default), &summary);
         }
     }
     total
 }
 
-async fn header_summary(state: &AppState, entry: &EntryRow) -> Option<TensorSummary> {
-    let first = read_range(state, &entry.blake3, 0..8).await?;
+async fn header_summary(state: &AppState, repo: &Repo, entry: &EntryRow) -> Option<TensorSummary> {
+    let first = read_range(state, repo, &entry.blake3, 0..8).await?;
     let length = safetensors_header_len(&first)?;
     if length > entry.size.saturating_sub(8) {
         return None;
     }
-    let header = read_range(state, &entry.blake3, 8..8 + length).await?;
+    let header = read_range(state, repo, &entry.blake3, 8..8 + length).await?;
     summarize_safetensors(&header)
 }
 
 async fn read_range(
     state: &AppState,
+    repo: &Repo,
     blake3: &Digest,
     range: std::ops::Range<u64>,
 ) -> Option<Vec<u8>> {
-    let stream = state.blobs.get(blake3, Some(range)).await.ok()?;
+    let store = state.blobs_of(repo).ok()?;
+    let stream = store.get(blake3, Some(range)).await.ok()?;
     collect(stream).await.ok()
 }
 

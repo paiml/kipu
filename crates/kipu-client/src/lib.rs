@@ -12,7 +12,9 @@ mod download;
 mod error;
 mod hashing;
 mod http;
+mod jobs;
 mod lifecycle;
+mod orgs;
 mod place;
 mod pull;
 mod push;
@@ -31,17 +33,27 @@ mod hashing_tests;
 #[cfg(test)]
 mod http_tests;
 #[cfg(test)]
+mod jobs_tests;
+#[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
 mod mock_fixtures;
 #[cfg(test)]
+mod mock_jobs;
+#[cfg(test)]
 mod mock_lifecycle;
+#[cfg(test)]
+mod mock_orgs;
 #[cfg(test)]
 mod mock_routes;
 #[cfg(test)]
 mod mock_server;
 #[cfg(test)]
+mod mock_teams;
+#[cfg(test)]
 mod mock_transfer;
+#[cfg(test)]
+mod orgs_tests;
 #[cfg(test)]
 mod pull_tests;
 #[cfg(test)]
@@ -63,6 +75,7 @@ pub use config::{default_cache_dir, ClientConfig};
 pub use error::ClientError;
 pub use kipu_core::Digest;
 pub use lifecycle::{PurgeTarget, RefKind};
+pub use orgs::AccessKind;
 pub use pull::{PullOptions, PullReport};
 pub use push::{PushOptions, PushReport};
 
@@ -108,7 +121,20 @@ impl Client {
         name: &str,
         visibility: Option<&str>,
     ) -> Result<ModelSummary, ClientError> {
-        api::create_model(&self.http, namespace, name, visibility).await
+        self.create_model_with_storage(namespace, name, visibility, None)
+            .await
+    }
+
+    /// Create a repository on a named storage backend. `storage` is a backend name from the
+    /// server configuration; the server default applies when it is `None`.
+    pub async fn create_model_with_storage(
+        &self,
+        namespace: &str,
+        name: &str,
+        visibility: Option<&str>,
+        storage: Option<&str>,
+    ) -> Result<ModelSummary, ClientError> {
+        api::create_model(&self.http, namespace, name, visibility, storage).await
     }
 
     /// One page of repositories, starting after `cursor` when given.

@@ -243,9 +243,12 @@ fn finish_unknown_keys(mut keys: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+pub mod edit;
 mod fields;
 mod model_index;
 mod yaml;
 
+#[cfg(test)]
+mod edit_tests;
 #[cfg(test)]
 mod tests;

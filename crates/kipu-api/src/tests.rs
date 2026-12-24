@@ -19,7 +19,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tower::ServiceExt;
 
-use crate::config::Config;
+use crate::config::{Config, StorageKind};
 use crate::routes::router;
 use crate::setup::{self, bootstrap_admin, token_path, SetupError};
 use crate::state::AppState;
@@ -62,7 +62,7 @@ pub(crate) async fn fixture_with_base_url(base_url: &str) -> Fixture {
 }
 
 /// A fresh instance on a new data directory, after `adjust` has changed its configuration.
-async fn fixture_with_config(adjust: impl FnOnce(&mut Config)) -> Fixture {
+pub(crate) async fn fixture_with_config(adjust: impl FnOnce(&mut Config)) -> Fixture {
     let dir = TempDir::new().unwrap();
     let mut config = Config::defaults(dir.path().join("data"));
     adjust(&mut config);
@@ -156,6 +156,21 @@ async fn submit_setup(fx: &Fixture, csrf: &str, handle: &str, password: &str) ->
         ("password_confirm", password),
     ];
     send(&fx.app, post_form("/setup", Some(csrf), &fields)).await
+}
+
+/// A server with `ada` as administrator and a second local backend called `archive`. The
+/// returned directory is that backend and must outlive the test.
+pub(crate) async fn two_backends() -> (Fixture, TempDir) {
+    let archive = TempDir::new().unwrap();
+    let root = archive.path().to_path_buf();
+    let fx = fixture_with_config(move |config| {
+        config
+            .storage
+            .insert("archive".to_owned(), StorageKind::Local { root });
+    })
+    .await;
+    complete_setup(&fx, "ada", PASSWORD).await;
+    (fx, archive)
 }
 
 /// Complete setup over HTTP with the default choices.

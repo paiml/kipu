@@ -6,13 +6,27 @@
 
 pub mod conformance;
 mod conformance_admin;
+mod conformance_gc;
+mod conformance_jobs;
 mod conformance_lifecycle;
+mod conformance_locations;
+mod conformance_orgs;
+mod conformance_teams;
 mod conformance_transfer;
 mod lifecycle;
+mod maintenance;
+mod orgs;
 pub mod sqlite;
 mod sqlite_admin;
+mod sqlite_gc;
+mod sqlite_jobs;
 mod sqlite_lifecycle;
+mod sqlite_locations;
+mod sqlite_maintenance;
+mod sqlite_orgs;
+mod sqlite_teams;
 mod sqlite_transfer;
+mod teams;
 mod transfer;
 mod validate;
 
@@ -22,7 +36,13 @@ use async_trait::async_trait;
 use kipu_core::{CoreError, Digest, EntityId, Visibility};
 
 pub use lifecycle::Tombstone;
+pub use maintenance::{BlobMark, Job, JobKind, JobState, MaintenanceStore, RevisionMarks};
+pub use orgs::{
+    FieldVisibility, Invitation, InviteOutcome, Member, MemberChange, Org, OrgDeletion, OrgProfile,
+    OrgStore,
+};
 pub use sqlite::SqliteStore;
+pub use teams::{AccountGrants, RepoGrant, Subject, Team, TeamStore};
 pub use transfer::{NewUpload, RefRecord, RevisionRecord, Upload, UploadState};
 
 /// Setting key that records whether the setup wizard has finished.
@@ -205,8 +225,21 @@ pub struct BlobRecord {
     pub sha256: Option<Digest>,
     /// Size in bytes.
     pub size: u64,
-    /// Backend that holds the bytes.
+    /// Backend that holds the bytes. Set to the asked-for backend by [`MetadataStore::blob_on`].
     pub backend: String,
+}
+
+/// What one backend holds, for the storage administration page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackendTotals {
+    /// Name of the backend.
+    pub backend: String,
+    /// Present blobs located on the backend.
+    pub blobs: u64,
+    /// Bytes of those blobs.
+    pub bytes: u64,
+    /// Repositories that use the backend, in any lifecycle state.
+    pub repos: u64,
 }
 
 /// One file of a revision, as listed in its manifest.
@@ -364,7 +397,7 @@ pub enum AdminChange {
 
 /// Control-plane storage: settings, accounts, repositories, revisions, refs and audit.
 #[async_trait]
-pub trait MetadataStore: Send + Sync {
+pub trait MetadataStore: OrgStore + TeamStore + MaintenanceStore {
     /// Apply every pending schema migration. Safe to call repeatedly.
     async fn migrate(&self) -> Result<()>;
     /// Read an instance setting.
@@ -420,8 +453,15 @@ pub trait MetadataStore: Send + Sync {
     async fn create_repo(&self, new: NewRepo) -> Result<Repo>;
     /// Look up a repository by namespace and name, ignoring case in the namespace.
     async fn get_repo(&self, namespace: &str, name: &str) -> Result<Option<Repo>>;
-    /// Record a blob. Recording the same digest again is a no-op.
+    /// Record a blob on `record.backend`. Recording the same digest on another backend adds a
+    /// location; recording it on the same backend again is a no-op.
     async fn put_blob_record(&self, record: BlobRecord) -> Result<()>;
+    /// The present blob with this digest, if it is located on `backend`.
+    async fn blob_on(&self, blake3: Digest, backend: &str) -> Result<Option<BlobRecord>>;
+    /// Backends that hold the present blob, the backend it was first recorded on first.
+    async fn blob_backends(&self, blake3: Digest) -> Result<Vec<String>>;
+    /// Blob and repository totals for every backend that holds a blob or is used by a repository.
+    async fn backend_totals(&self) -> Result<Vec<BackendTotals>>;
     /// Whether a present blob with this BLAKE3 digest is stored.
     async fn blob_exists(&self, blake3: Digest) -> Result<bool>;
     /// A repository by id, in any state.
@@ -503,7 +543,8 @@ pub trait MetadataStore: Send + Sync {
     /// `(namespace, name)` of every repository whose revisions list the blob.
     async fn blob_repos(&self, blake3: Digest) -> Result<Vec<(String, String)>>;
 
-    /// Mark a blob purged and write its tombstone; `false` when it was not present.
+    /// Mark a blob purged, remove its locations on every backend and write its tombstone;
+    /// `false` when it was not present.
     async fn purge_blob(
         &self,
         blake3: Digest,

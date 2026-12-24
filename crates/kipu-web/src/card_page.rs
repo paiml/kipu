@@ -10,7 +10,7 @@ use crate::dates::time_text;
 use crate::icons;
 use crate::layout::{page_for, Viewer};
 use crate::model_chrome::{model_header, Section};
-use crate::models::{empty_model, full_name, human_size, ModelHeader};
+use crate::models::{empty_model, full_name, human_size, model_path, ModelHeader};
 
 /// Units of `human_count`, base 1000, with their suffixes.
 const COUNT_UNITS: [(u128, &str); 6] = [
@@ -163,6 +163,9 @@ fn main_column(header: &ModelHeader<'_>, card: &CardView<'_>, meta: &MetaPanel<'
         @if header.head.is_none() {
             (empty_model(header))
         } @else {
+            @if card.state != CardState::Missing {
+                (edit_link(header))
+            }
             (warnings_banner(card.warnings))
             (card_state(header, card))
             (results_box(meta.results))
@@ -205,12 +208,38 @@ fn card_state(header: &ModelHeader<'_>, card: &CardView<'_>) -> Markup {
     }
 }
 
-/// Blank slate for a repository without a card, with the push command when the viewer may push.
+/// Whether the viewer may edit the card on this page: they may push, and the page shows the
+/// default branch, which is the only one the editor changes.
+fn may_edit(header: &ModelHeader<'_>) -> bool {
+    header.can_push && !header.pinned
+}
+
+/// Address of the card editor of the model.
+fn edit_path(header: &ModelHeader<'_>) -> String {
+    format!("{}/edit", model_path(header))
+}
+
+/// The Edit card button, for the viewers that may edit the card.
+fn edit_link(header: &ModelHeader<'_>) -> Markup {
+    html! {
+        @if may_edit(header) {
+            div class="card-actions" {
+                a class="btn btn-default" href=(edit_path(header)) { "Edit card" }
+            }
+        }
+    }
+}
+
+/// Blank slate for a repository without a card. Writers get the push command and the button
+/// that opens the card editor.
 fn missing_card(header: &ModelHeader<'_>) -> Markup {
-    let action = if header.can_push {
-        command_snippet(&format!("kipu push ./my-model --to {}", full_name(header)))
-    } else {
-        html! {}
+    let action = html! {
+        @if header.can_push {
+            (command_snippet(&format!("kipu push ./my-model --to {}", full_name(header))))
+        }
+        @if may_edit(header) {
+            a class="btn btn-primary" href=(edit_path(header)) { "Create a model card" }
+        }
     };
     blank_slate(
         &icons::info(),

@@ -5,7 +5,10 @@
 
 pub mod admin;
 mod admin_roles;
+mod admin_storage;
 pub mod auth;
+pub mod blob_locks;
+pub mod blob_stores;
 pub mod config;
 pub mod csrf;
 pub mod error;
@@ -16,6 +19,7 @@ pub mod operator;
 pub mod password;
 pub mod problem;
 pub mod routes;
+pub mod s3_settings;
 pub mod security;
 pub mod server;
 pub mod session;
@@ -27,43 +31,87 @@ pub mod tokens;
 pub mod validate;
 pub mod wizard;
 
+mod access_api;
+mod access_pages;
 mod api_csrf;
 mod api_json;
 mod browse;
 mod card_data;
+mod card_draft;
+mod card_edit_pages;
 mod card_pages;
+mod card_preview;
 mod catalog;
 mod chrome;
 mod commit;
 mod commit_changes;
 mod explore;
+mod fsck;
+mod gc;
 mod history;
+mod job_pages;
+mod jobs_api;
 mod lifecycle;
+mod maintenance;
 mod model_pages;
 mod models;
+mod org_fields;
+mod org_invites;
+mod org_member_pages;
+mod org_page_parts;
+mod org_pages;
+mod org_settings_pages;
+mod orgs;
 mod protocol;
 mod purge;
 mod refs;
 mod repo_auth;
 mod settings_pages;
 mod staging;
+mod stored_bytes;
+mod team_pages;
+mod teams;
 mod transfer;
 mod transfer_complete;
 mod upload_pages;
 mod view_only;
 
 #[cfg(test)]
+mod access_tests;
+#[cfg(test)]
 mod admin_tests;
 #[cfg(test)]
 mod auth_tests;
+#[cfg(test)]
+mod browser_tests;
+#[cfg(test)]
+mod card_edit_tests;
+#[cfg(test)]
+mod card_preview_tests;
 #[cfg(test)]
 mod card_tests;
 #[cfg(test)]
 mod e2e_tests;
 #[cfg(test)]
+mod fsck_tests;
+#[cfg(test)]
+mod gc_fault_tests;
+#[cfg(test)]
+mod gc_tests;
+#[cfg(test)]
+mod job_pages_tests;
+#[cfg(test)]
+mod jobs_tests;
+#[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
 mod operator_tests;
+#[cfg(test)]
+mod org_matrix_tests;
+#[cfg(test)]
+mod org_pages_tests;
+#[cfg(test)]
+mod orgs_tests;
 #[cfg(test)]
 mod purge_tests;
 #[cfg(test)]
@@ -72,6 +120,10 @@ mod refs_tests;
 mod settings_pages_tests;
 #[cfg(test)]
 mod settings_tests;
+#[cfg(test)]
+mod storage_tests;
+#[cfg(test)]
+mod teams_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

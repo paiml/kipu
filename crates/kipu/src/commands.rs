@@ -16,6 +16,7 @@ use crate::cli::{
     VisibilityArg,
 };
 use crate::commands_lifecycle as lifecycle;
+use crate::commands_orgs as orgs;
 use crate::output;
 use crate::remote::{self, RepoRef, Target, DEFAULT_BRANCH};
 
@@ -78,12 +79,17 @@ pub(crate) async fn remote(global: &GlobalArgs, command: RemoteCommand) -> Resul
     let client = connect(global)?;
     match command {
         RemoteCommand::Whoami => whoami(&client).await,
-        RemoteCommand::Model(ModelCommand::Create { repo, visibility }) => {
-            model_create(&client, &repo, visibility).await
-        }
+        RemoteCommand::Model(ModelCommand::Create {
+            repo,
+            visibility,
+            storage,
+        }) => model_create(&client, &repo, visibility, storage.as_deref()).await,
         RemoteCommand::Model(ModelCommand::Lifecycle(command)) => {
             lifecycle::model(&client, command).await
         }
+        RemoteCommand::Model(ModelCommand::Access(command)) => orgs::access(&client, command).await,
+        RemoteCommand::Org(command) => orgs::org(&client, command).await,
+        RemoteCommand::Team(command) => orgs::team(&client, command).await,
         RemoteCommand::Tag(command) => lifecycle::tag(&client, command).await,
         RemoteCommand::Purge(args) => lifecycle::purge(&client, args).await,
         RemoteCommand::Push(args) => push(&client, args).await,
@@ -107,7 +113,7 @@ fn resolve_connection(global: &GlobalArgs) -> Result<remote::Remote> {
 }
 
 /// Build the client from the merged flag and environment values, then the configuration file.
-fn connect(global: &GlobalArgs) -> Result<Client> {
+pub(crate) fn connect(global: &GlobalArgs) -> Result<Client> {
     let remote = resolve_connection(global)?;
     let config = ClientConfig {
         endpoint: remote.endpoint,
@@ -132,10 +138,11 @@ async fn model_create(
     client: &Client,
     repo: &RepoRef,
     visibility: Option<VisibilityArg>,
+    storage: Option<&str>,
 ) -> Result<()> {
     let keyword = visibility.map(VisibilityArg::as_str);
     let model = client
-        .create_model(&repo.namespace, &repo.name, keyword)
+        .create_model_with_storage(&repo.namespace, &repo.name, keyword, storage)
         .await
         .map_err(remote_error)?;
     let line = output::model_line(&model.namespace, &model.name, &model.visibility);

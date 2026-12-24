@@ -35,6 +35,8 @@ pub enum ProblemKind {
     RefMoved,
     /// A namespace, repository or reference name is already used.
     NameTaken,
+    /// Another maintenance job is still running.
+    JobRunning,
     /// Parts are missing when an upload is completed.
     UploadIncomplete,
     /// The bytes were permanently removed.
@@ -64,6 +66,7 @@ impl ProblemKind {
             Self::ViewOnly => "view-only",
             Self::RefMoved => "ref-moved",
             Self::NameTaken => "name-taken",
+            Self::JobRunning => "job-running",
             Self::UploadIncomplete => "upload-incomplete",
             Self::Purged => "purged",
             Self::TooLarge => "too-large",
@@ -87,6 +90,7 @@ impl ProblemKind {
             Self::ViewOnly => "View-only repository",
             Self::RefMoved => "Reference moved",
             Self::NameTaken => "Name taken",
+            Self::JobRunning => "Job running",
             Self::UploadIncomplete => "Upload incomplete",
             Self::Purged => "Purged",
             Self::TooLarge => "Too large",
@@ -107,7 +111,9 @@ impl ProblemKind {
             Self::SetupRequired => StatusCode::SERVICE_UNAVAILABLE,
             Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
-            Self::RefMoved | Self::NameTaken | Self::UploadIncomplete => StatusCode::CONFLICT,
+            Self::RefMoved | Self::NameTaken | Self::JobRunning | Self::UploadIncomplete => {
+                StatusCode::CONFLICT
+            }
             Self::Purged => StatusCode::GONE,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::DigestMismatch | Self::ManifestNotCanonical => StatusCode::UNPROCESSABLE_ENTITY,

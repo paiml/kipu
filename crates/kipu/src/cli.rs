@@ -9,7 +9,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use kipu_api::operator::MAX_TOKEN_DAYS;
 use tracing_subscriber::EnvFilter;
 
+use crate::cli_jobs::{FsckArgs, GcArgs};
 use crate::cli_lifecycle::{ModelLifecycle, PurgeArgs, TagCommand};
+use crate::cli_orgs::{AccessCommand, OrgCommand, TeamCommand};
 use crate::remote::{self, RepoRef, Target, DEFAULT_BRANCH};
 
 /// Top-level command line.
@@ -75,6 +77,10 @@ pub(crate) enum Command {
     Remote(RemoteCommand),
     /// Exercise a running server end to end and stop at the first failing step.
     Smoke(SmokeArgs),
+    /// Find files and revisions that nothing uses. With --confirm, remove those that are due.
+    Gc(GcArgs),
+    /// Check the stored files against the database.
+    Fsck(FsckArgs),
 }
 
 /// Administration commands.
@@ -151,6 +157,12 @@ pub(crate) enum RemoteCommand {
     Tag(TagCommand),
     /// Permanently remove the bytes of one file.
     Purge(PurgeArgs),
+    /// Manage organizations, their members and invitations.
+    #[command(subcommand)]
+    Org(OrgCommand),
+    /// Manage the teams of an organization.
+    #[command(subcommand)]
+    Team(TeamCommand),
 }
 
 /// Model repository commands.
@@ -164,10 +176,16 @@ pub(crate) enum ModelCommand {
         /// Who may see the repository. The server default applies when omitted.
         #[arg(long, value_enum, value_name = "VISIBILITY")]
         visibility: Option<VisibilityArg>,
+        /// Storage backend that holds the files. The server default applies when omitted.
+        #[arg(long, value_name = "NAME")]
+        storage: Option<String>,
     },
     /// Visibility, deletion and restore.
     #[command(flatten)]
     Lifecycle(ModelLifecycle),
+    /// Who may act on a repository: accounts and teams with a role.
+    #[command(subcommand)]
+    Access(AccessCommand),
 }
 
 /// Visibility keywords accepted by `model create` and `model visibility`.
@@ -283,6 +301,8 @@ pub(crate) async fn run() -> Result<()> {
         }
         Command::Remote(remote_command) => crate::commands::remote(&global, remote_command).await,
         Command::Smoke(args) => crate::commands::smoke(&global, args).await,
+        Command::Gc(args) => crate::commands_jobs::gc(&global, args).await,
+        Command::Fsck(args) => crate::commands_jobs::fsck(&global, args).await,
     }
 }
 

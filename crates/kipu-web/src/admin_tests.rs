@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use crate::admin_storage::storage_page;
 use crate::layout::assert_document_rules;
 
-const PAYLOAD: &str = "<script>alert(1)</script>";
-const ESCAPED: &str = "&lt;script&gt;alert(1)&lt;/script&gt;";
+pub(crate) const PAYLOAD: &str = "<script>alert(1)</script>";
+pub(crate) const ESCAPED: &str = "&lt;script&gt;alert(1)&lt;/script&gt;";
 
-fn admin() -> Viewer<'static> {
+pub(crate) fn admin() -> Viewer<'static> {
     Viewer {
         handle: "ada",
         instance_admin: true,
@@ -63,18 +64,19 @@ fn the_overview_shows_every_total() {
 }
 
 #[test]
-fn every_page_has_the_three_tabs_with_the_current_one_marked() {
+fn every_page_has_the_four_tabs_with_the_current_one_marked() {
     let pages = [
         (overview_page(&admin(), &stats()), "/admin"),
         (
             users_page(&admin(), &[], &NewUserValues::default(), &no_notice()),
             "/admin/users",
         ),
+        (storage_page(&admin(), &[]), "/admin/storage"),
         (audit_page(&admin(), &[]), "/admin/audit"),
     ];
     for (page, current) in pages {
         let out = page.into_string();
-        for href in ["/admin", "/admin/users", "/admin/audit"] {
+        for href in ["/admin", "/admin/users", "/admin/storage", "/admin/audit"] {
             assert!(out.contains(&format!("href=\"{href}\"")), "{href}");
         }
         assert_eq!(out.matches("aria-current=\"page\"").count(), 1);

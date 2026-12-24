@@ -28,6 +28,10 @@ pub struct CreateModelRequest {
     /// Visibility keyword: `public`, `internal` or `private`. Defaults to `private`.
     #[serde(default)]
     pub visibility: Option<String>,
+    /// Storage backend name from the server configuration. The server default applies when
+    /// omitted, and the key is left out of the JSON when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<String>,
 }
 
 /// A repository as listed and returned by `GET` and `POST /api/v1/models`.

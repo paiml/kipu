@@ -10,19 +10,22 @@ use axum::response::Response;
 use axum::routing::get;
 use axum::{Extension, Router};
 use kipu_core::access::{decide, Action, Decision};
+use kipu_core::wire_orgs::OrgInfo;
 use kipu_core::{urls, Digest};
 use kipu_meta::Repo;
 use kipu_web::layout::Viewer;
 use kipu_web::models::{self, new_model_page, CommitRow, FileRow, ModelHeader, NewModelForm};
+use kipu_web::orgs::OrgProfileView;
 
 use crate::auth::{percent_encode, require_signed_in, Auth};
 use crate::browse::history_page;
+use crate::config::DEFAULT_STORAGE;
 use crate::csrf;
 use crate::history::{self, HistoryError};
 use crate::http::{html_response, html_with_optional_cookie, respond_problem};
 use crate::models::{create_repo_for, default_head, CreateFailure};
 use crate::problem::ProblemKind;
-use crate::repo_auth::{actor_of, authorize, grant_of, Refusal};
+use crate::repo_auth::{actor_of, authorize, check_repo, grant_of, Refusal};
 use crate::settings::{browser_principal, BrowserPost};
 use crate::state::AppState;
 
@@ -71,6 +74,25 @@ pub(crate) struct RepoPage {
     pub(crate) headers: HeaderMap,
     pub(crate) repo: Repo,
     pub(crate) params: Vec<String>,
+}
+
+impl RepoPage {
+    /// Let only a signed-in person who may push continue. Others get the sign-in redirect or the
+    /// refusal page.
+    pub(crate) fn require_writer(&self) -> Result<(), Response> {
+        let path = self.uri.path();
+        let target = self.uri.path_and_query().map_or(path, |pq| pq.as_str());
+        require_signed_in(&self.auth, target, &self.headers, &self.state)?;
+        check_repo(&self.auth, &self.repo, Action::Push).map_err(|refusal| {
+            respond_problem(
+                &self.state,
+                path,
+                &self.headers,
+                refusal.kind,
+                refusal.detail,
+            )
+        })
+    }
 }
 
 impl FromRequestParts<AppState> for RepoPage {
@@ -123,10 +145,17 @@ async fn new_form(
     };
     let (csrf, set_cookie) = csrf::csrf_for_page(&headers);
     let viewer = principal.viewer(&csrf);
+    let owners = owner_choices(&state, &principal).await;
+    let owner_names: Vec<&str> = owners.iter().map(String::as_str).collect();
+    let storages: Vec<&str> = state.blobs.names().collect();
     let form = NewModelForm {
         namespace: &principal.account.handle,
+        owners: &owner_names,
+        owner: &principal.account.handle,
         name: "",
         visibility: "private",
+        storages: &storages,
+        storage: DEFAULT_STORAGE,
         csrf: &csrf,
         name_error: None,
         form_error: None,
@@ -146,12 +175,18 @@ async fn new_submit(post: BrowserPost) -> Response {
     } = post;
     let name = fields.get("name").unwrap_or_default().trim().to_owned();
     let visibility = fields.get("visibility").unwrap_or("private").to_owned();
+    let owner = match fields.get("owner").unwrap_or_default().trim() {
+        "" => principal.account.handle.clone(),
+        chosen => chosen.to_owned(),
+    };
+    let storage = fields.get("storage").map(str::to_owned);
     let created = create_repo_for(
         &state,
         &principal,
-        &principal.account.handle,
+        &owner,
         &name,
         Some(&visibility),
+        storage.as_deref(),
     )
     .await;
     match created {
@@ -162,17 +197,24 @@ async fn new_submit(post: BrowserPost) -> Response {
         Err(failure) => {
             let (csrf, set_cookie) = csrf::csrf_for_page(&headers);
             let message = failure_message(&failure);
+            let owners = owner_choices(&state, &principal).await;
+            let owner_names: Vec<&str> = owners.iter().map(String::as_str).collect();
+            let storages: Vec<&str> = state.blobs.names().collect();
             let form = NewModelForm {
                 namespace: &principal.account.handle,
+                owners: &owner_names,
+                owner: &owner,
                 name: &name,
                 visibility: &visibility,
+                storages: &storages,
+                storage: storage.as_deref().unwrap_or(DEFAULT_STORAGE),
                 csrf: &csrf,
                 name_error: message.0,
                 form_error: message.1,
             };
             let viewer = principal.viewer(&csrf);
             let html = new_model_page(&viewer, &form).into_string();
-            html_with_optional_cookie(StatusCode::UNPROCESSABLE_ENTITY, html, set_cookie)
+            html_with_optional_cookie(failure_status(&failure), html, set_cookie)
         }
     }
 }
@@ -180,11 +222,48 @@ async fn new_submit(post: BrowserPost) -> Response {
 /// `(name field message, form message)` for a failed creation.
 fn failure_message(failure: &CreateFailure) -> (Option<&str>, Option<&str>) {
     match failure {
+        CreateFailure::Invalid {
+            field: "storage",
+            message,
+        } => (None, Some(message)),
         CreateFailure::Invalid { message, .. } => (Some(message), None),
-        CreateFailure::Taken => (Some("You already have a model with that name."), None),
+        CreateFailure::Taken => (Some("That owner already has a model with that name."), None),
         CreateFailure::Forbidden(refusal) => (None, Some(refusal.detail)),
         CreateFailure::Internal => (None, Some("The model could not be created. Try again.")),
     }
+}
+
+/// The status of a form that shows a failed creation again: a refused owner is a 403, and a
+/// value that cannot be used is a 422.
+fn failure_status(failure: &CreateFailure) -> StatusCode {
+    match failure {
+        CreateFailure::Forbidden(_) => StatusCode::FORBIDDEN,
+        _ => StatusCode::UNPROCESSABLE_ENTITY,
+    }
+}
+
+/// The namespaces the caller may create a model in, their own handle first and then each
+/// organization whose role allows creating a repository under the organization's policy.
+/// `create_repo_for` checks the chosen owner again, so this list only shapes the form.
+pub(crate) async fn owner_choices(
+    state: &AppState,
+    principal: &crate::auth::Principal,
+) -> Vec<String> {
+    let mut owners = vec![principal.account.handle.clone()];
+    for (handle, role) in &principal.grants.orgs {
+        let allowed = match state.meta.get_org(handle).await {
+            Ok(Some(org)) => kipu_core::org_access::role_allows(
+                *role,
+                kipu_core::org_access::OrgAction::CreateRepo,
+                org.profile.allow_member_repo_create,
+            ),
+            _ => false,
+        };
+        if allowed {
+            owners.push(handle.clone());
+        }
+    }
+    owners
 }
 
 /// The repository for a page, or the page that refuses it. A caller who is not signed in and
@@ -602,12 +681,33 @@ async fn namespace_page(
             "No such namespace.",
         );
     }
-    crate::explore::namespace_response(&state, &auth, &headers, &namespace, &mine).await
+    let org = crate::orgs::get_org(&state, &auth, &namespace).await.ok();
+    let profile = org.as_ref().map(profile_of);
+    crate::explore::namespace_response(&state, &auth, &headers, &namespace, &mine, profile.as_ref())
+        .await
 }
 
+/// The profile of an organization as the namespace page shows it.
+fn profile_of(info: &OrgInfo) -> OrgProfileView<'_> {
+    OrgProfileView {
+        handle: &info.handle,
+        display_name: info.display_name.as_deref(),
+        description: info.description.as_deref(),
+        website: info.website.as_deref(),
+        role: info.role.as_deref(),
+    }
+}
+
+/// Whether a namespace is an account or an organization, whether or not it holds models.
 async fn namespace_exists(state: &AppState, namespace: &str) -> bool {
-    matches!(
+    if matches!(
         state.meta.get_account_by_handle(namespace).await,
+        Ok(Some(_))
+    ) {
+        return true;
+    }
+    matches!(
+        state.meta.get_org(&namespace.to_ascii_lowercase()).await,
         Ok(Some(_))
     )
 }

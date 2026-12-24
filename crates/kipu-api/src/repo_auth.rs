@@ -2,12 +2,13 @@
 //! Who may do what to a repository: loads it, asks `kipu_core::access::decide`, and applies the
 //! limits of an API token on top (its scopes and the namespaces it is restricted to).
 //!
-//! A repository the caller cannot see is answered exactly like one that does not exist. Until
-//! organizations exist, the only grant is ownership: an account holds `admin` on every repository
-//! in its own namespace.
+//! A repository the caller cannot see is answered exactly like one that does not exist. A role
+//! comes from owning the namespace, from owning the organization the namespace belongs to, or from
+//! a grant to the account or one of its teams. The highest one applies.
 
 use axum::response::{IntoResponse, Response};
-use kipu_core::access::{decide, Action, Actor, Decision};
+use kipu_core::access::{decide, highest, Action, Actor, Decision};
+use kipu_core::org_access::implied_repo_role;
 use kipu_core::RepoRole;
 use kipu_meta::{MetaError, Repo, RepoState};
 
@@ -90,10 +91,29 @@ pub(crate) fn actor_of(auth: &Auth) -> Actor {
     }
 }
 
-/// The highest role the caller holds on `repo`. Owners of a namespace administer it.
+/// The highest role the caller holds on `repo`, through any path.
 pub(crate) fn grant_of(auth: &Auth, repo: &Repo) -> Option<RepoRole> {
-    let principal = auth.0.as_ref()?;
-    (principal.account.handle == repo.namespace).then_some(RepoRole::Admin)
+    auth.0
+        .as_ref()
+        .and_then(|principal| role_on(principal, repo))
+}
+
+/// The highest role `principal` holds on `repo`: from its namespace or from a grant.
+pub(crate) fn role_on(principal: &Principal, repo: &Repo) -> Option<RepoRole> {
+    let granted = principal.grants.repos.get(&repo.id.to_string()).copied();
+    let owned = owns_namespace(principal, &repo.namespace).then_some(RepoRole::Admin);
+    highest(granted.into_iter().chain(owned))
+}
+
+/// Whether `principal` administers every repository in `namespace`: it is their own handle, or an
+/// organization they own.
+pub(crate) fn owns_namespace(principal: &Principal, namespace: &str) -> bool {
+    let through_org = principal
+        .grants
+        .orgs
+        .get(namespace)
+        .and_then(|role| implied_repo_role(*role));
+    principal.account.handle == namespace || through_org == Some(RepoRole::Admin)
 }
 
 /// The token scope that `action` needs.

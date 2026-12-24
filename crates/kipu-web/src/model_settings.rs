@@ -6,8 +6,8 @@ use kipu_core::urls;
 use maud::{html, Markup};
 
 use crate::components::{
-    banner, box_panel, hidden_input, page_title, select_field, submit_button, text_field,
-    BannerKind, ButtonVariant, Field, SelectField,
+    banner, box_panel, hidden_input, page_title, select_field, submit_button, tabs, text_field,
+    BannerKind, ButtonVariant, Field, SelectField, Tab,
 };
 use crate::layout::{page_for, Viewer};
 use crate::model_chrome::{model_header, Section};
@@ -21,6 +21,38 @@ const VISIBILITY_CHOICES: [(&str, &str); 4] = [
     ("private", "Private"),
 ];
 
+/// The sub-tabs under the Settings tab: which part of the settings a page shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsPart {
+    /// Visibility and the danger zone.
+    General,
+    /// Who has a role on the model.
+    Access,
+}
+
+/// The General and Access links under the Settings tab, with the open one marked.
+pub(crate) fn settings_tabs(header: &ModelHeader<'_>, part: SettingsPart) -> Markup {
+    let base = format!("{}/settings", model_path(header));
+    let access = format!("{base}/access");
+    let items = [
+        Tab {
+            label: "General",
+            href: &base,
+            count: None,
+        },
+        Tab {
+            label: "Access",
+            href: &access,
+            count: None,
+        },
+    ];
+    let active = match part {
+        SettingsPart::General => 0,
+        SettingsPart::Access => 1,
+    };
+    tabs("Settings sections", &items, active)
+}
+
 /// What the settings page shows besides the model header.
 #[derive(Debug, Clone, Copy)]
 pub struct SettingsForm<'a> {
@@ -28,6 +60,8 @@ pub struct SettingsForm<'a> {
     pub csrf: &'a str,
     /// Keyword of the current visibility.
     pub visibility: &'a str,
+    /// Name of the storage backend that holds the files. Shown read-only.
+    pub storage: &'a str,
     /// Days a deleted model can be restored.
     pub restore_days: i64,
     /// A confirmation line, such as "Visibility saved."
@@ -50,6 +84,7 @@ pub fn model_settings_page(
         &format!("Settings · {}", full_name(header)),
         html! {
             (model_header(header, header.name, Section::Settings))
+            (settings_tabs(header, SettingsPart::General))
             @if let Some(message) = form.notice {
                 (banner(BannerKind::Success, message))
             }
@@ -57,6 +92,7 @@ pub fn model_settings_page(
                 (banner(BannerKind::Critical, message))
             }
             (box_panel("Visibility", &visibility_form(header, form)))
+            (box_panel("Storage", &storage_field(form)))
             (danger_zone(header, form))
         },
     )
@@ -80,6 +116,20 @@ fn visibility_form(header: &ModelHeader<'_>, form: &SettingsForm<'_>) -> Markup 
             }))
             div class="form-actions" {
                 (submit_button(ButtonVariant::Primary, "Save visibility"))
+            }
+        }
+    }
+}
+
+/// The storage name as a read-only input. It is chosen at creation and cannot change afterwards.
+fn storage_field(form: &SettingsForm<'_>) -> Markup {
+    html! {
+        div class="field" {
+            label for="storage" { "Storage backend" }
+            input class="input" id="storage" type="text" value=(form.storage) readonly
+                aria-describedby="storage-hint";
+            p class="field-hint" id="storage-hint" {
+                "Read-only. The storage backend is chosen when the model is created."
             }
         }
     }
@@ -147,7 +197,7 @@ pub fn deleted_models_page(
 
 fn deleted_table(viewer: &Viewer<'_>, rows: &[DeletedRow<'_>]) -> Markup {
     html! {
-        div class="table-wrap" { table class="table" {
+        div class="table-wrap" { table class="user-table" {
             thead { tr {
                 th scope="col" { "Model" }
                 th scope="col" { "Deleted" }

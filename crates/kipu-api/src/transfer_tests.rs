@@ -79,25 +79,7 @@ pub(crate) async fn upload(fx: &Fixture, token: &str, name: &str, data: &[u8]) -
     let Some(missing) = plan.missing.first() else {
         return StatusCode::CREATED;
     };
-    let part = missing.part_url.replace("{n}", "1");
-    let put = Request::builder()
-        .method("PUT")
-        .uri(&part)
-        .header(header::AUTHORIZATION, format!("Bearer {token}"))
-        .body(Body::from(data.to_vec()))
-        .unwrap();
-    assert_eq!(send(&fx.app, put).await.status(), StatusCode::NO_CONTENT);
-    let done = CompleteRequest {
-        blake3: Digest::blake3_of(data),
-        sha256: Digest::sha256_of(data),
-    };
-    let body = serde_json::to_value(&done).unwrap();
-    call(
-        fx,
-        api("POST", &missing.complete_url, Some(token), Some(&body)),
-    )
-    .await
-    .0
+    crate::access_tests::put_and_complete(fx, token, data, missing).await
 }
 
 pub(crate) fn manifest(

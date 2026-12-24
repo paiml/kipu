@@ -2,8 +2,8 @@
 //! Server configuration, read from the TOML file described in the operator guide.
 //!
 //! Parsing and validation are separate small steps so each rule can be tested on its own.
-//! Storage kinds that the server does not implement yet (`s3`, `smb`) still parse, and are
-//! then rejected with a "not yet supported" error at startup.
+//! The `smb` storage kind is not built yet: it is rejected with a "not yet supported" error
+//! at startup. Credentials of `s3` storage are referenced here and read at startup.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -12,6 +12,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+
+use crate::s3_settings::{S3Settings, SettingsError};
 
 /// Files searched, in order, when no `--config` path is given.
 pub const DEFAULT_CONFIG_PATHS: [&str; 2] = ["/etc/kipu/kipu.toml", "./kipu.toml"];
@@ -41,6 +43,28 @@ pub struct Config {
     pub bootstrap: Option<BootstrapConfig>,
     /// Size and retention limits.
     pub limits: Limits,
+    /// Garbage collection.
+    pub gc: GcConfig,
+}
+
+/// The `[gc]` table: when garbage collection may remove what is unused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct GcConfig {
+    /// Days something must have been unused before it is removed.
+    pub grace_days: i64,
+    /// Whether the daily run removes what is due. Otherwise it only looks, and an administrator
+    /// starts the runs that remove.
+    pub automatic: bool,
+}
+
+impl Default for GcConfig {
+    fn default() -> Self {
+        Self {
+            grace_days: 7,
+            automatic: false,
+        }
+    }
 }
 
 /// The `[limits]` table: View-only text size, soft-delete retention and purge behavior.
@@ -82,6 +106,8 @@ pub enum StorageKind {
         /// Directory that holds `blobs/` and `tmp/`.
         root: PathBuf,
     },
+    /// Blobs in an S3-compatible bucket.
+    S3(S3Settings),
 }
 
 /// Administrator created from the configuration at startup.
@@ -131,12 +157,35 @@ pub enum ConfigError {
     /// A local storage section has no `root`.
     #[error("storage.{0}: a local backend needs root = \"/path\"")]
     MissingRoot(String),
+    /// A storage section has a key its kind does not use, or a value it cannot accept.
+    #[error("storage.{name}: {source}")]
+    Storage {
+        /// Section name under `[storage]`.
+        name: String,
+        /// What is wrong with the section.
+        #[source]
+        source: SettingsError,
+    },
+    /// `[storage]` names backends but none is called `default`.
+    #[error("[storage] has no default backend: add [storage.default], because new models use it unless told otherwise")]
+    MissingDefaultStorage,
     /// `[bootstrap]` has an empty handle.
     #[error("bootstrap.handle must not be empty")]
     EmptyBootstrapHandle,
     /// `limits.soft_delete_days` is negative.
     #[error("limits.soft_delete_days must not be negative")]
     NegativeRetention,
+    /// Two storage sections keep their files in the same place.
+    #[error("storage.{first} and storage.{second} use the same location; give each its own")]
+    SharedStorage {
+        /// The section that comes first by name.
+        first: String,
+        /// The other one.
+        second: String,
+    },
+    /// `gc.grace_days` is below zero.
+    #[error("gc.grace_days must be 0 or more")]
+    NegativeGrace,
 }
 
 impl Config {
@@ -152,6 +201,7 @@ impl Config {
             storage: default_storage(&data_dir),
             bootstrap: None,
             limits: Limits::default(),
+            gc: GcConfig::default(),
             data_dir,
         }
     }
@@ -236,6 +286,7 @@ struct RawConfig {
     storage: BTreeMap<String, RawStorage>,
     bootstrap: Option<RawBootstrap>,
     limits: Limits,
+    gc: GcConfig,
 }
 
 /// Raw `[server]` table.
@@ -253,12 +304,14 @@ struct RawDatabase {
     url: Option<String>,
 }
 
-/// Raw `[storage.<name>]` table. Other keys, such as an S3 endpoint, are accepted and ignored
-/// until that backend exists.
+/// Raw `[storage.<name>]` table. Keys other than `kind` and `root` are kept in `rest` and
+/// checked by the kind that reads them; `smb` ignores them until that backend exists.
 #[derive(Debug, Deserialize)]
 struct RawStorage {
     kind: String,
     root: Option<PathBuf>,
+    #[serde(flatten)]
+    rest: BTreeMap<String, toml::Value>,
 }
 
 /// Raw `[bootstrap]` table.
@@ -281,6 +334,7 @@ impl RawConfig {
         let storage = resolve_storage(self.storage, &data_dir)?;
         let bootstrap = resolve_bootstrap(self.bootstrap)?;
         let limits = resolve_limits(self.limits)?;
+        let gc = resolve_gc(self.gc)?;
         Ok(Config {
             data_dir,
             server: ServerConfig { listen, base_url },
@@ -288,6 +342,7 @@ impl RawConfig {
             storage,
             bootstrap,
             limits,
+            gc,
         })
     }
 }
@@ -298,6 +353,14 @@ fn resolve_limits(limits: Limits) -> Result<Limits, ConfigError> {
         return Err(ConfigError::NegativeRetention);
     }
     Ok(limits)
+}
+
+/// Check the `[gc]` values that have a sign.
+fn resolve_gc(gc: GcConfig) -> Result<GcConfig, ConfigError> {
+    if gc.grace_days < 0 {
+        return Err(ConfigError::NegativeGrace);
+    }
+    Ok(gc)
 }
 
 /// Parse `server.listen`, defaulting to loopback.
@@ -322,6 +385,7 @@ fn resolve_database(raw: Option<&str>, data_dir: &Path) -> Result<PathBuf, Confi
 }
 
 /// Validate every `[storage.<name>]` table. With none, the default local backend is used.
+/// Otherwise a backend named `default` must exist, because new models use it.
 fn resolve_storage(
     raw: BTreeMap<String, RawStorage>,
     data_dir: &Path,
@@ -329,25 +393,60 @@ fn resolve_storage(
     if raw.is_empty() {
         return Ok(default_storage(data_dir));
     }
-    raw.into_iter()
+    let storage: BTreeMap<String, StorageKind> = raw
+        .into_iter()
         .map(|(name, entry)| resolve_storage_entry(&name, entry).map(|kind| (name, kind)))
-        .collect()
+        .collect::<Result<_, _>>()?;
+    if storage.contains_key(DEFAULT_STORAGE) {
+        Ok(storage)
+    } else {
+        Err(ConfigError::MissingDefaultStorage)
+    }
 }
 
 /// Validate one storage table. Unbuilt kinds are rejected here, at startup.
 fn resolve_storage_entry(name: &str, raw: RawStorage) -> Result<StorageKind, ConfigError> {
     match raw.kind.as_str() {
-        "local" => raw
-            .root
-            .map(|root| StorageKind::Local { root })
-            .ok_or_else(|| ConfigError::MissingRoot(name.to_owned())),
-        kind @ ("s3" | "smb") => Err(ConfigError::NotYetSupported(format!(
-            "storage backend kind {kind:?} (storage.{name})"
+        "local" => resolve_local(name, raw),
+        "s3" => resolve_s3(name, &raw),
+        "smb" => Err(ConfigError::NotYetSupported(format!(
+            "storage backend kind \"smb\" (storage.{name})"
         ))),
         other => Err(ConfigError::UnknownStorageKind {
             name: name.to_owned(),
             kind: other.to_owned(),
         }),
+    }
+}
+
+/// Build a `local` backend. It takes only `root`.
+fn resolve_local(name: &str, raw: RawStorage) -> Result<StorageKind, ConfigError> {
+    if let Some(key) = raw.rest.keys().next() {
+        return Err(storage_error(name, SettingsError::UnknownKey(key.clone())));
+    }
+    raw.root
+        .map(|root| StorageKind::Local { root })
+        .ok_or_else(|| ConfigError::MissingRoot(name.to_owned()))
+}
+
+/// Build an `s3` backend. It takes no `root`; its other keys are read by [`S3Settings`].
+fn resolve_s3(name: &str, raw: &RawStorage) -> Result<StorageKind, ConfigError> {
+    if raw.root.is_some() {
+        return Err(storage_error(
+            name,
+            SettingsError::UnknownKey("root".to_owned()),
+        ));
+    }
+    S3Settings::from_table(&raw.rest)
+        .map(StorageKind::S3)
+        .map_err(|source| storage_error(name, source))
+}
+
+/// Attach the section name to a settings failure.
+fn storage_error(name: &str, source: SettingsError) -> ConfigError {
+    ConfigError::Storage {
+        name: name.to_owned(),
+        source,
     }
 }
 
@@ -369,6 +468,7 @@ fn resolve_bootstrap(raw: Option<RawBootstrap>) -> Result<Option<BootstrapConfig
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::s3_settings::CredentialRef;
 
     const EXAMPLE: &str = include_str!("../../../deploy/kipu.example.toml");
 
@@ -405,6 +505,40 @@ mod tests {
                 root: PathBuf::from("/var/lib/kipu")
             }
         );
+        assert_eq!(config.storage.len(), 1, "the S3 section is commented out");
+    }
+
+    /// The example with the settings of its commented S3 section switched on.
+    fn example_with_s3() -> String {
+        let (before, section) = EXAMPLE.split_once("# [storage.archive]").unwrap();
+        let (section, after) = section.split_once("\n\n").unwrap();
+        let settings: Vec<&str> = section
+            .lines()
+            .filter_map(|line| line.strip_prefix("# "))
+            .filter(|line| line.contains(" = "))
+            .collect();
+        format!(
+            "{before}[storage.archive]\n{}\n\n{after}",
+            settings.join("\n")
+        )
+    }
+
+    #[test]
+    fn the_s3_section_of_the_example_works_once_uncommented() {
+        let config = parse(&example_with_s3()).unwrap();
+        let StorageKind::S3(archive) = &config.storage["archive"] else {
+            panic!("archive should be an S3 backend");
+        };
+        assert_eq!(archive.endpoint, "https://s3.example.internal");
+        assert_eq!(archive.bucket, "models");
+        assert_eq!(archive.region, "us-east-1");
+        assert_eq!(archive.prefix, "");
+        assert!(archive.path_style);
+        assert_eq!(archive.part_size_mib, 32);
+        assert_eq!(
+            archive.credentials,
+            CredentialRef::Env("KIPU_ARCHIVE_S3".to_owned())
+        );
     }
 
     #[test]
@@ -413,14 +547,88 @@ mod tests {
         assert!(matches!(err, ConfigError::Read { .. }));
     }
 
+    /// Configuration text with a default local backend and one extra storage section.
+    fn with_storage(section: &str) -> String {
+        format!("[storage.default]\nkind = \"local\"\nroot = \"/var/lib/kipu\"\n\n{section}")
+    }
+
     #[test]
-    fn s3_storage_parses_then_is_rejected_as_not_yet_supported() {
-        let text = "[storage.archive]\nkind = \"s3\"\nendpoint = \"https://s3.example\"\n\
-                    bucket = \"models\"\ncredentials = \"env:KEY\"\n";
-        let err = parse(text).unwrap_err();
-        assert!(matches!(err, ConfigError::NotYetSupported(_)));
-        assert!(err.to_string().contains("not yet supported"));
-        assert!(err.to_string().contains("\"s3\""));
+    fn s3_storage_parses_with_defaults() {
+        let text = with_storage(
+            "[storage.archive]\nkind = \"s3\"\nendpoint = \"https://s3.example\"\n\
+             bucket = \"models\"\ncredentials = \"env:KEY\"\n",
+        );
+        let config = parse(&text).unwrap();
+        let StorageKind::S3(settings) = &config.storage["archive"] else {
+            panic!("archive should be an S3 backend");
+        };
+        assert_eq!(settings.endpoint, "https://s3.example");
+        assert_eq!(settings.region, "us-east-1");
+        assert_eq!(settings.prefix, "");
+        assert!(settings.path_style);
+        assert_eq!(settings.part_size_mib, 32);
+        assert_eq!(
+            config.storage[DEFAULT_STORAGE],
+            StorageKind::Local {
+                root: PathBuf::from("/var/lib/kipu")
+            }
+        );
+    }
+
+    #[test]
+    fn s3_section_names_its_section_in_every_error() {
+        let missing = with_storage(
+            "[storage.archive]\nkind = \"s3\"\nbucket = \"models\"\n\
+                                    credentials = \"env:KEY\"\n",
+        );
+        let err = parse(&missing).unwrap_err();
+        assert!(err
+            .to_string()
+            .starts_with("storage.archive: endpoint is required"));
+        let unknown = with_storage("[storage.archive]\nkind = \"s3\"\nbogus = 1\n");
+        let err = parse(&unknown).unwrap_err();
+        assert!(err.to_string().starts_with("storage.archive: unknown key"));
+    }
+
+    #[test]
+    fn s3_section_refuses_a_root_and_local_refuses_s3_keys() {
+        let s3_root = with_storage(
+            "[storage.archive]\nkind = \"s3\"\nroot = \"/x\"\nendpoint = \"https://s3.example\"\n\
+             bucket = \"b\"\ncredentials = \"env:K\"\n",
+        );
+        assert!(matches!(
+            parse(&s3_root),
+            Err(ConfigError::Storage { ref name, source: SettingsError::UnknownKey(ref key) })
+                if name == "archive" && key == "root"
+        ));
+        let local_endpoint = "[storage.default]\nkind = \"local\"\nroot = \"/x\"\n\
+                              endpoint = \"https://s3.example\"\n";
+        assert!(matches!(
+            parse(local_endpoint),
+            Err(ConfigError::Storage { ref name, source: SettingsError::UnknownKey(ref key) })
+                if name == "default" && key == "endpoint"
+        ));
+    }
+
+    #[test]
+    fn inline_s3_secret_is_refused_without_echo() {
+        let text = with_storage(
+            "[storage.archive]\nkind = \"s3\"\nendpoint = \"https://s3.example\"\n\
+             bucket = \"b\"\ncredentials = \"AKID:hunter2\"\n",
+        );
+        let shown = parse(&text).unwrap_err().to_string();
+        assert!(shown.starts_with("storage.archive:"));
+        assert!(!shown.contains("hunter2"));
+        assert!(!shown.contains("AKID"));
+    }
+
+    #[test]
+    fn storage_sections_without_default_are_refused() {
+        let text = "[storage.archive]\nkind = \"local\"\nroot = \"/x\"\n";
+        assert!(matches!(
+            parse(text),
+            Err(ConfigError::MissingDefaultStorage)
+        ));
     }
 
     #[test]
@@ -572,5 +780,16 @@ mod tests {
         assert_eq!(normalize_base_url("example.org"), None);
         assert_eq!(normalize_base_url("http://"), None);
         assert_eq!(normalize_base_url("https://exa mple.org"), None);
+    }
+
+    #[test]
+    fn garbage_collection_defaults_are_safe_and_negative_grace_is_refused() {
+        let config = parse("").unwrap();
+        assert_eq!((config.gc.grace_days, config.gc.automatic), (7, false));
+        let text = "[gc]\ngrace_days = 0\nautomatic = true\n";
+        let config = parse(text).unwrap();
+        assert_eq!((config.gc.grace_days, config.gc.automatic), (0, true));
+        assert!(parse("[gc]\ngrace_days = -1\n").is_err());
+        assert!(parse("[gc]\ngrace = 1\n").is_err());
     }
 }
