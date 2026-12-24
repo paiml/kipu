@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Metadata store: the `MetadataStore` trait, its record types and error type.
 //!
-//! Implementations live in [`sqlite`]. The shared [`conformance`] suite is what every
+//! Implementations live in [`sqlite`] and [`postgres`]. The shared [`conformance`] suite is what every
 //! implementation must pass.
 
 pub mod conformance;
@@ -16,16 +16,10 @@ mod conformance_transfer;
 mod lifecycle;
 mod maintenance;
 mod orgs;
+#[allow(clippy::duplicate_mod)] // Both stores compile the statements in `sql`.
+pub mod postgres;
+#[allow(clippy::duplicate_mod)] // Both stores compile the statements in `sql`.
 pub mod sqlite;
-mod sqlite_admin;
-mod sqlite_gc;
-mod sqlite_jobs;
-mod sqlite_lifecycle;
-mod sqlite_locations;
-mod sqlite_maintenance;
-mod sqlite_orgs;
-mod sqlite_teams;
-mod sqlite_transfer;
 mod teams;
 mod transfer;
 mod validate;
@@ -41,6 +35,7 @@ pub use orgs::{
     FieldVisibility, Invitation, InviteOutcome, Member, MemberChange, Org, OrgDeletion, OrgProfile,
     OrgStore,
 };
+pub use postgres::PgStore;
 pub use sqlite::SqliteStore;
 pub use teams::{AccountGrants, RepoGrant, Subject, Team, TeamStore};
 pub use transfer::{NewUpload, RefRecord, RevisionRecord, Upload, UploadState};
@@ -400,6 +395,9 @@ pub enum AdminChange {
 pub trait MetadataStore: OrgStore + TeamStore + MaintenanceStore {
     /// Apply every pending schema migration. Safe to call repeatedly.
     async fn migrate(&self) -> Result<()>;
+    /// Claim the database for this server for as long as the store lives. False when another
+    /// running server has it: jobs and locks inside a server do not reach across servers.
+    async fn claim_server(&self) -> Result<bool>;
     /// Read an instance setting.
     async fn get_setting(&self, key: &str) -> Result<Option<String>>;
     /// Create or overwrite an instance setting.

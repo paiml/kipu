@@ -1,23 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! SQLite implementation of the `MetadataStore` trait.
+//! The `MetadataStore` operations: accounts, sessions, tokens, repositories, commits and audit.
 //!
-//! File databases run in WAL mode with a five second busy timeout, and foreign keys are enforced
-//! on every connection. Commits begin with `BEGIN IMMEDIATE`, so concurrent writers queue on the
-//! write lock instead of failing on a stale read snapshot.
+//! Every commit runs in one write transaction, so concurrent writers queue instead of failing on
+//! a stale read.
 
-use std::path::Path;
 use std::str::FromStr;
-use std::time::Duration;
 
 use async_trait::async_trait;
 use kipu_core::{Algorithm, Digest, EntityId, IdKind, Visibility};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteRow};
-use sqlx::{Connection, Row, Sqlite, SqliteConnection, SqlitePool};
+use sqlx::Row;
 
-use crate::sqlite_admin;
-use crate::sqlite_lifecycle as lifecycle;
-use crate::sqlite_locations as locations;
-use crate::sqlite_transfer as transfer;
+use super::{admin, lifecycle, locations, transfer};
+use super::{begin_write, write_one, Conn, Db, DbRow, Pool, Store};
 use crate::validate::{fold_handle, require_algorithm, require_repo_name, validate_commit};
 use crate::{
     Account, AccountState, AdminChange, AuditEvent, BackendTotals, BlobRecord, CommitRequest,
@@ -26,124 +20,80 @@ use crate::{
     Upload, UploadState,
 };
 
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
-const FILE_POOL_SIZE: u32 = 8;
-const BEGIN_IMMEDIATE: &str = "BEGIN IMMEDIATE";
 const DEFAULT_BRANCH: &str = "main";
 /// Length of a SHA-256 digest written as lowercase hex.
-const HASH_HEX_LEN: usize = 64;
-const DISPLAY_NAME_MAX: usize = 100;
-const EMAIL_MAX: usize = 254;
-
-// SQLite extended result codes, see https://www.sqlite.org/rescode.html.
-const CODE_PRIMARY_KEY: &str = "1555";
-const CODE_UNIQUE: &str = "2067";
-const CODE_FOREIGN_KEY: &str = "787";
+pub(crate) const HASH_HEX_LEN: usize = 64;
+pub(crate) const DISPLAY_NAME_MAX: usize = 100;
+pub(crate) const EMAIL_MAX: usize = 254;
 
 const ACCOUNT_SELECT: &str =
     "SELECT id, handle, display_name, email, password_hash, instance_admin, \
-     state, created_at FROM accounts WHERE handle = ?";
+     state, created_at FROM accounts WHERE handle = $1";
 const REPO_SELECT: &str = "SELECT id, namespace, name, visibility, storage_backend, \
-     default_branch, state, deleted_at FROM repos WHERE namespace = ? AND name = ?";
+     default_branch, state, deleted_at FROM repos WHERE namespace = $1 AND name = $2";
 const INSERT_NAMESPACE: &str =
-    "INSERT INTO namespaces (handle, kind, owner_id) VALUES (?, 'account', ?)";
+    "INSERT INTO namespaces (handle, kind, owner_id) VALUES ($1, 'account', $2)";
 const INSERT_ACCOUNT: &str = "INSERT INTO accounts \
      (id, handle, display_name, email, password_hash, instance_admin, state, created_at) \
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
 const INSERT_REPO: &str = "INSERT INTO repos \
      (id, namespace, name, visibility, storage_backend, default_branch, state) \
-     VALUES (?, ?, ?, ?, ?, ?, ?)";
-const REPO_BACKEND: &str = "SELECT storage_backend FROM repos WHERE id = ?";
+     VALUES ($1, $2, $3, $4, $5, $6, $7)";
+const REPO_BACKEND: &str = "SELECT storage_backend FROM repos WHERE id = $1";
 const INSERT_REVISION: &str = "INSERT INTO revisions \
-     (repo_id, id, manifest_bytes, author_id, created_at) VALUES (?, ?, ?, ?, ?) \
+     (repo_id, id, manifest_bytes, author_id, created_at) VALUES ($1, $2, $3, $4, $5) \
      ON CONFLICT (repo_id, id) DO NOTHING";
 const INSERT_ENTRY: &str = "INSERT INTO revision_entries \
-     (repo_id, revision_id, path, blake3, size, mode) VALUES (?, ?, ?, ?, ?, ?)";
+     (repo_id, revision_id, path, blake3, size, mode) VALUES ($1, $2, $3, $4, $5, $6)";
 const INSERT_PARENT: &str = "INSERT INTO revision_parents (repo_id, revision_id, parent_id) \
-     VALUES (?, ?, ?) ON CONFLICT (repo_id, revision_id, parent_id) DO NOTHING";
+     VALUES ($1, $2, $3) ON CONFLICT (repo_id, revision_id, parent_id) DO NOTHING";
 const CREATE_REF: &str = "INSERT INTO refs (repo_id, name, revision_id, updated_at, updated_by) \
-     VALUES (?, ?, ?, ?, ?) ON CONFLICT (repo_id, name) DO NOTHING";
-const ADVANCE_REF: &str = "UPDATE refs SET revision_id = ?, updated_at = ?, updated_by = ? \
-     WHERE repo_id = ? AND name = ? AND revision_id = ?";
-const READ_REF: &str = "SELECT revision_id FROM refs WHERE repo_id = ? AND name = ?";
+     VALUES ($1, $2, $3, $4, $5) ON CONFLICT (repo_id, name) DO NOTHING";
+const ADVANCE_REF: &str = "UPDATE refs SET revision_id = $1, updated_at = $2, updated_by = $3 \
+     WHERE repo_id = $4 AND name = $5 AND revision_id = $6";
+const READ_REF: &str = "SELECT revision_id FROM refs WHERE repo_id = $1 AND name = $2";
 const INSERT_AUDIT: &str =
-    "INSERT INTO audit_events (at, actor, action, target, detail, ip) VALUES (?, ?, ?, ?, ?, ?)";
+    "INSERT INTO audit_events (at, actor, action, target, detail, ip) VALUES ($1, $2, $3, $4, $5, $6)";
 const LIST_AUDIT: &str = "SELECT at, actor, action, target, detail, ip \
-     FROM audit_events ORDER BY id DESC LIMIT ?";
+     FROM audit_events ORDER BY id DESC LIMIT $1";
 const ACCOUNT_BY_ID: &str =
     "SELECT id, handle, display_name, email, password_hash, instance_admin, \
-     state, created_at FROM accounts WHERE id = ?";
-const UPDATE_PROFILE: &str = "UPDATE accounts SET display_name = ?, email = ? WHERE id = ?";
-const UPDATE_PASSWORD: &str = "UPDATE accounts SET password_hash = ? WHERE id = ?";
+     state, created_at FROM accounts WHERE id = $1";
+const UPDATE_PROFILE: &str = "UPDATE accounts SET display_name = $1, email = $2 WHERE id = $3";
+const UPDATE_PASSWORD: &str = "UPDATE accounts SET password_hash = $1 WHERE id = $2";
 const INSERT_SESSION: &str =
     "INSERT INTO sessions (id, account_id, ip, user_agent, created_at, expires_at) \
-     VALUES (?, ?, ?, ?, ?, ?)";
+     VALUES ($1, $2, $3, $4, $5, $6)";
 const LIVE_SESSION: &str = "SELECT id, account_id, ip, user_agent, created_at, expires_at \
-     FROM sessions WHERE id = ? AND expires_at > ?";
-const DELETE_SESSION: &str = "DELETE FROM sessions WHERE id = ?";
-const DELETE_ACCOUNT_SESSIONS: &str = "DELETE FROM sessions WHERE account_id = ?";
-const DELETE_EXPIRED_SESSIONS: &str = "DELETE FROM sessions WHERE expires_at <= ?";
+     FROM sessions WHERE id = $1 AND expires_at > $2";
+const DELETE_SESSION: &str = "DELETE FROM sessions WHERE id = $1";
+const DELETE_ACCOUNT_SESSIONS: &str = "DELETE FROM sessions WHERE account_id = $1";
+const DELETE_EXPIRED_SESSIONS: &str = "DELETE FROM sessions WHERE expires_at <= $1";
 const INSERT_TOKEN: &str = "INSERT INTO tokens \
      (id, owner_id, name, token_hash, scopes, namespaces, expires_at, created_at) \
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)";
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)";
 const LIST_TOKENS: &str = "SELECT id, owner_id, name, scopes, namespaces, created_at, expires_at, \
-     last_used_at FROM tokens WHERE owner_id = ? ORDER BY created_at DESC, id DESC";
+     last_used_at FROM tokens WHERE owner_id = $1 ORDER BY created_at DESC, id DESC";
 const LIVE_TOKEN: &str = "SELECT id, owner_id, name, scopes, namespaces, created_at, expires_at, \
-     last_used_at FROM tokens WHERE token_hash = ? AND expires_at > ?";
-const REVOKE_TOKEN: &str = "DELETE FROM tokens WHERE owner_id = ? AND id = ?";
-const TOUCH_TOKEN: &str = "UPDATE tokens SET last_used_at = ? WHERE id = ?";
-
-/// SQLite-backed metadata store.
-#[derive(Debug, Clone)]
-pub struct SqliteStore {
-    pub(crate) pool: SqlitePool,
-}
-
-impl SqliteStore {
-    /// Open or create a database file in WAL mode with foreign keys enforced.
-    pub async fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let options = SqliteConnectOptions::new()
-            .filename(path)
-            .create_if_missing(true)
-            .journal_mode(SqliteJournalMode::Wal)
-            .foreign_keys(true)
-            .busy_timeout(BUSY_TIMEOUT);
-        let pool = SqlitePoolOptions::new()
-            .max_connections(FILE_POOL_SIZE)
-            .connect_with(options)
-            .await?;
-        Ok(Self { pool })
-    }
-
-    /// Open a private in-memory database. One connection is kept for the store's lifetime,
-    /// because each in-memory connection would otherwise see its own empty database.
-    pub async fn open_memory() -> Result<Self> {
-        let options = SqliteConnectOptions::new()
-            .in_memory(true)
-            .foreign_keys(true)
-            .busy_timeout(BUSY_TIMEOUT);
-        let pool = SqlitePoolOptions::new()
-            .min_connections(1)
-            .max_connections(1)
-            .idle_timeout(None)
-            .max_lifetime(None)
-            .connect_with(options)
-            .await?;
-        Ok(Self { pool })
-    }
-}
+     last_used_at FROM tokens WHERE token_hash = $1 AND expires_at > $2";
+const REVOKE_TOKEN: &str = "DELETE FROM tokens WHERE owner_id = $1 AND id = $2";
+const TOUCH_TOKEN: &str = "UPDATE tokens SET last_used_at = $1 WHERE id = $2";
 
 #[async_trait]
-impl MetadataStore for SqliteStore {
+impl MetadataStore for Store {
     async fn migrate(&self) -> Result<()> {
-        sqlx::migrate!("./migrations")
+        super::MIGRATOR
             .run(&self.pool)
             .await
             .map_err(|e| MetaError::Db(e.into()))
     }
 
+    async fn claim_server(&self) -> Result<bool> {
+        self.take_server_lock().await
+    }
+
     async fn get_setting(&self, key: &str) -> Result<Option<String>> {
-        let value: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = ?")
+        let value: Option<String> = sqlx::query_scalar("SELECT value FROM settings WHERE key = $1")
             .bind(key)
             .fetch_optional(&self.pool)
             .await?;
@@ -152,7 +102,7 @@ impl MetadataStore for SqliteStore {
 
     async fn set_setting(&self, key: &str, value: &str) -> Result<()> {
         sqlx::query(
-            "INSERT INTO settings (key, value) VALUES (?, ?) \
+            "INSERT INTO settings (key, value) VALUES ($1, $2) \
              ON CONFLICT (key) DO UPDATE SET value = excluded.value",
         )
         .bind(key)
@@ -173,23 +123,22 @@ impl MetadataStore for SqliteStore {
             state: AccountState::Active,
             created_at: timestamp_now(),
         };
-        let mut conn = self.pool.acquire().await?;
-        let mut tx = conn.begin_with(BEGIN_IMMEDIATE).await?;
+        let mut tx = begin_write(&self.pool).await?;
         insert_account(&mut tx, &account).await?;
         tx.commit().await?;
         Ok(account)
     }
 
     async fn list_accounts(&self, limit: u32) -> Result<Vec<Account>> {
-        sqlite_admin::list_accounts(&self.pool, limit).await
+        admin::list_accounts(&self.pool, limit).await
     }
 
     async fn set_instance_admin(&self, id: EntityId, admin: bool) -> Result<AdminChange> {
-        sqlite_admin::set_instance_admin(&self.pool, id, admin).await
+        admin::set_instance_admin(&self.pool, id, admin).await
     }
 
     async fn system_stats(&self) -> Result<SystemStats> {
-        sqlite_admin::system_stats(&self.pool).await
+        admin::system_stats(&self.pool).await
     }
 
     async fn get_account_by_handle(&self, handle: &str) -> Result<Option<Account>> {
@@ -376,11 +325,12 @@ impl MetadataStore for SqliteStore {
 
     async fn blob_exists(&self, blake3: Digest) -> Result<bool> {
         require_algorithm(&blake3, Algorithm::Blake3)?;
-        let found: Option<i64> =
-            sqlx::query_scalar("SELECT 1 FROM blobs WHERE blake3 = ? AND state = 'present'")
-                .bind(blake3.hex())
-                .fetch_optional(&self.pool)
-                .await?;
+        let found: Option<i64> = sqlx::query_scalar(
+            "SELECT CAST(1 AS BIGINT) FROM blobs WHERE blake3 = $1 AND state = 'present'",
+        )
+        .bind(blake3.hex())
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(found.is_some())
     }
 
@@ -444,8 +394,7 @@ impl MetadataStore for SqliteStore {
 
     async fn commit_revision(&self, req: CommitRequest) -> Result<Option<Digest>> {
         validate_commit(&req)?;
-        let mut conn = self.pool.acquire().await?;
-        let mut tx = conn.begin_with(BEGIN_IMMEDIATE).await?;
+        let mut tx = begin_write(&self.pool).await?;
         write_revision(&mut tx, &req).await?;
         move_ref(&mut tx, &req).await?;
         tx.commit().await?;
@@ -553,17 +502,11 @@ pub(crate) fn to_i64(value: u64) -> Result<i64> {
 
 /// Map a database error to a domain error for constraint violations.
 pub(crate) fn classify(err: sqlx::Error) -> MetaError {
-    let code = db_code(&err);
-    match code.as_deref() {
-        Some(CODE_PRIMARY_KEY | CODE_UNIQUE) => MetaError::NameTaken,
-        Some(CODE_FOREIGN_KEY) => MetaError::NotFound,
+    match err.as_database_error() {
+        Some(db) if db.is_unique_violation() => MetaError::NameTaken,
+        Some(db) if db.is_foreign_key_violation() => MetaError::NotFound,
         _ => MetaError::Db(err),
     }
-}
-
-/// The SQLite extended result code of a database error, if it has one.
-fn db_code(err: &sqlx::Error) -> Option<String> {
-    err.as_database_error()?.code().map(String::from)
 }
 
 /// Parse a value read from storage, reporting corrupt data as `Invalid`.
@@ -578,7 +521,7 @@ pub(crate) fn stored_id(kind: IdKind, text: &str) -> Result<EntityId> {
         .map_err(|_| MetaError::Invalid(format!("stored id is malformed: {text}")))
 }
 
-async fn insert_account(conn: &mut SqliteConnection, account: &Account) -> Result<()> {
+async fn insert_account(conn: &mut Conn, account: &Account) -> Result<()> {
     sqlx::query(INSERT_NAMESPACE)
         .bind(&account.handle)
         .bind(account.id.to_string())
@@ -600,22 +543,20 @@ async fn insert_account(conn: &mut SqliteConnection, account: &Account) -> Resul
     Ok(())
 }
 
-async fn insert_repo(pool: &SqlitePool, repo: &Repo) -> Result<()> {
-    sqlx::query(INSERT_REPO)
+async fn insert_repo(pool: &Pool, repo: &Repo) -> Result<()> {
+    let insert = sqlx::query(INSERT_REPO)
         .bind(repo.id.to_string())
         .bind(&repo.namespace)
         .bind(&repo.name)
         .bind(repo.visibility.as_str())
         .bind(&repo.storage_backend)
         .bind(&repo.default_branch)
-        .bind(repo.state.as_str())
-        .execute(pool)
-        .await
-        .map_err(classify)?;
+        .bind(repo.state.as_str());
+    write_one(pool, insert).await.map_err(classify)?;
     Ok(())
 }
 
-pub(crate) fn account_from_row(row: &SqliteRow) -> Result<Account> {
+pub(crate) fn account_from_row(row: &DbRow) -> Result<Account> {
     let id: String = row.try_get("id")?;
     let state: String = row.try_get("state")?;
     Ok(Account {
@@ -630,7 +571,7 @@ pub(crate) fn account_from_row(row: &SqliteRow) -> Result<Account> {
     })
 }
 
-pub(crate) fn repo_from_row(row: &SqliteRow) -> Result<Repo> {
+pub(crate) fn repo_from_row(row: &DbRow) -> Result<Repo> {
     let id: String = row.try_get("id")?;
     let visibility: String = row.try_get("visibility")?;
     let state: String = row.try_get("state")?;
@@ -646,7 +587,7 @@ pub(crate) fn repo_from_row(row: &SqliteRow) -> Result<Repo> {
     })
 }
 
-fn audit_from_row(row: &SqliteRow) -> Result<AuditEvent> {
+fn audit_from_row(row: &DbRow) -> Result<AuditEvent> {
     Ok(AuditEvent {
         at: row.try_get("at")?,
         actor: row.try_get("actor")?,
@@ -658,7 +599,7 @@ fn audit_from_row(row: &SqliteRow) -> Result<AuditEvent> {
 }
 
 /// Fail with `NotFound` when an update matched no row.
-fn require_changed(rows: u64) -> Result<()> {
+pub(crate) fn require_changed(rows: u64) -> Result<()> {
     if rows == 0 {
         return Err(MetaError::NotFound);
     }
@@ -666,7 +607,7 @@ fn require_changed(rows: u64) -> Result<()> {
 }
 
 /// Check a profile's display name and email before they are stored.
-fn check_profile(display_name: &str, email: &str) -> Result<()> {
+pub(crate) fn check_profile(display_name: &str, email: &str) -> Result<()> {
     let name_ok = !display_name.is_empty() && display_name.chars().count() <= DISPLAY_NAME_MAX;
     if !name_ok {
         return Err(MetaError::Invalid(format!(
@@ -683,7 +624,7 @@ fn check_profile(display_name: &str, email: &str) -> Result<()> {
 }
 
 /// Reject a token hash that is not exactly 64 lowercase hex characters.
-fn require_token_hash(hash: &str) -> Result<()> {
+pub(crate) fn require_token_hash(hash: &str) -> Result<()> {
     let hex =
         hash.len() == HASH_HEX_LEN && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
     if !hex {
@@ -704,17 +645,17 @@ fn check_new_token(new: &NewToken) -> Result<()> {
 }
 
 /// Encode a list as the JSON array stored in a token column.
-fn encode_list(items: &[String]) -> Result<String> {
+pub(crate) fn encode_list(items: &[String]) -> Result<String> {
     serde_json::to_string(items).map_err(|e| MetaError::Invalid(e.to_string()))
 }
 
 /// Decode a JSON array read from a token column.
-fn decode_list(text: &str, what: &str) -> Result<Vec<String>> {
+pub(crate) fn decode_list(text: &str, what: &str) -> Result<Vec<String>> {
     serde_json::from_str(text)
         .map_err(|_| MetaError::Invalid(format!("stored {what} is malformed: {text}")))
 }
 
-async fn insert_token(pool: &SqlitePool, token: &Token, token_hash: &str) -> Result<()> {
+async fn insert_token(pool: &Pool, token: &Token, token_hash: &str) -> Result<()> {
     sqlx::query(INSERT_TOKEN)
         .bind(token.id.to_string())
         .bind(&token.owner_id)
@@ -730,7 +671,7 @@ async fn insert_token(pool: &SqlitePool, token: &Token, token_hash: &str) -> Res
     Ok(())
 }
 
-fn session_from_row(row: &SqliteRow) -> Result<Session> {
+fn session_from_row(row: &DbRow) -> Result<Session> {
     let account_id: String = row.try_get("account_id")?;
     Ok(Session {
         id_hash: row.try_get("id")?,
@@ -742,7 +683,7 @@ fn session_from_row(row: &SqliteRow) -> Result<Session> {
     })
 }
 
-fn token_from_row(row: &SqliteRow) -> Result<Token> {
+fn token_from_row(row: &DbRow) -> Result<Token> {
     let id: String = row.try_get("id")?;
     let scopes: String = row.try_get("scopes")?;
     let namespaces: String = row.try_get("namespaces")?;
@@ -759,7 +700,7 @@ fn token_from_row(row: &SqliteRow) -> Result<Token> {
 }
 
 /// Store the revision and its entries. An identical revision already stored is left alone.
-async fn write_revision(conn: &mut SqliteConnection, req: &CommitRequest) -> Result<()> {
+async fn write_revision(conn: &mut Conn, req: &CommitRequest) -> Result<()> {
     let inserted = sqlx::query(INSERT_REVISION)
         .bind(req.repo_id.to_string())
         .bind(req.revision_id.to_string())
@@ -782,7 +723,7 @@ async fn write_revision(conn: &mut SqliteConnection, req: &CommitRequest) -> Res
 }
 
 /// Record the head the commit moved from as the parent of the revision.
-async fn insert_parent(conn: &mut SqliteConnection, req: &CommitRequest) -> Result<()> {
+async fn insert_parent(conn: &mut Conn, req: &CommitRequest) -> Result<()> {
     let Some(parent) = req.expected_head else {
         return Ok(());
     };
@@ -797,7 +738,7 @@ async fn insert_parent(conn: &mut SqliteConnection, req: &CommitRequest) -> Resu
 }
 
 /// The storage backend of the commit's repository.
-async fn repo_backend(conn: &mut SqliteConnection, req: &CommitRequest) -> Result<String> {
+async fn repo_backend(conn: &mut Conn, req: &CommitRequest) -> Result<String> {
     let backend: Option<String> = sqlx::query_scalar(REPO_BACKEND)
         .bind(req.repo_id.to_string())
         .fetch_optional(&mut *conn)
@@ -806,7 +747,7 @@ async fn repo_backend(conn: &mut SqliteConnection, req: &CommitRequest) -> Resul
 }
 
 /// Check that an entry's blob is located on the repository's backend with the declared size.
-async fn check_blob(conn: &mut SqliteConnection, backend: &str, entry: &EntryRow) -> Result<()> {
+async fn check_blob(conn: &mut Conn, backend: &str, entry: &EntryRow) -> Result<()> {
     let size: Option<i64> = sqlx::query_scalar(locations::SIZE_ON)
         .bind(entry.blake3.hex())
         .bind(backend)
@@ -827,11 +768,7 @@ async fn check_blob(conn: &mut SqliteConnection, backend: &str, entry: &EntryRow
     Ok(())
 }
 
-async fn insert_entry(
-    conn: &mut SqliteConnection,
-    req: &CommitRequest,
-    entry: &EntryRow,
-) -> Result<()> {
+async fn insert_entry(conn: &mut Conn, req: &CommitRequest, entry: &EntryRow) -> Result<()> {
     sqlx::query(INSERT_ENTRY)
         .bind(req.repo_id.to_string())
         .bind(req.revision_id.to_string())
@@ -846,7 +783,7 @@ async fn insert_entry(
 }
 
 /// Move the reference from the expected head, or fail with the actual head.
-async fn move_ref(conn: &mut SqliteConnection, req: &CommitRequest) -> Result<()> {
+async fn move_ref(conn: &mut Conn, req: &CommitRequest) -> Result<()> {
     let moved = match req.expected_head {
         None => create_ref(&mut *conn, req).await?,
         Some(expected) => advance_ref(&mut *conn, req, expected).await?,
@@ -858,7 +795,7 @@ async fn move_ref(conn: &mut SqliteConnection, req: &CommitRequest) -> Result<()
     Err(MetaError::RefMoved { current })
 }
 
-async fn create_ref(conn: &mut SqliteConnection, req: &CommitRequest) -> Result<bool> {
+async fn create_ref(conn: &mut Conn, req: &CommitRequest) -> Result<bool> {
     let done = sqlx::query(CREATE_REF)
         .bind(req.repo_id.to_string())
         .bind(&req.ref_name)
@@ -870,11 +807,7 @@ async fn create_ref(conn: &mut SqliteConnection, req: &CommitRequest) -> Result<
     Ok(done.rows_affected() == 1)
 }
 
-async fn advance_ref(
-    conn: &mut SqliteConnection,
-    req: &CommitRequest,
-    expected: Digest,
-) -> Result<bool> {
+async fn advance_ref(conn: &mut Conn, req: &CommitRequest, expected: Digest) -> Result<bool> {
     let done = sqlx::query(ADVANCE_REF)
         .bind(req.revision_id.to_string())
         .bind(&req.created_at)
@@ -889,7 +822,7 @@ async fn advance_ref(
 
 async fn read_ref<'c, E>(exec: E, repo_id: EntityId, name: &str) -> Result<Option<Digest>>
 where
-    E: sqlx::Executor<'c, Database = Sqlite>,
+    E: sqlx::Executor<'c, Database = Db>,
 {
     let target: Option<String> = sqlx::query_scalar(READ_REF)
         .bind(repo_id.to_string())
@@ -899,353 +832,4 @@ where
     target
         .map(|text| stored(&text, "reference target"))
         .transpose()
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use super::*;
-    use crate::conformance::run_conformance;
-
-    const OWNER_ID: &str = "acct_0194f3c2-7a1b-7c3e-9d41-2b8e6f0a5c11";
-    const REPO_ID: &str = "repo_0194f3c2-7a1b-7c3e-9d41-2b8e6f0a5c12";
-
-    async fn migrated_memory() -> SqliteStore {
-        let store = SqliteStore::open_memory().await.expect("open memory");
-        store.migrate().await.expect("migrate");
-        store
-    }
-
-    /// Run a raw statement and report whether the database accepted it.
-    async fn accepted(store: &SqliteStore, sql: &str) -> bool {
-        sqlx::query(sqlx::AssertSqlSafe(sql.to_owned()))
-            .execute(&store.pool)
-            .await
-            .is_ok()
-    }
-
-    /// Create an owner, a repository and one empty revision; returns the repo id.
-    async fn seeded_revision(store: &SqliteStore) -> EntityId {
-        let owner = store
-            .create_account(NewAccount {
-                handle: "owner".to_owned(),
-                display_name: "Owner".to_owned(),
-                email: "owner@example.test".to_owned(),
-                password_hash: "hash".to_owned(),
-                instance_admin: false,
-            })
-            .await
-            .expect("account");
-        let repo = store
-            .create_repo(NewRepo {
-                namespace: "owner".to_owned(),
-                name: "seed".to_owned(),
-                visibility: Visibility::Public,
-                storage_backend: "local".to_owned(),
-            })
-            .await
-            .expect("repo");
-        let manifest = b"{\"format\":1}".to_vec();
-        store
-            .commit_revision(CommitRequest {
-                repo_id: repo.id,
-                ref_name: "refs/heads/main".to_owned(),
-                expected_head: None,
-                revision_id: Digest::blake3_of(&manifest),
-                manifest_bytes: manifest,
-                author: owner.id,
-                created_at: "2026-12-15T10:11:00Z".to_owned(),
-                entries: vec![],
-            })
-            .await
-            .expect("commit");
-        repo.id
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn conformance_passes_on_a_file_database() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let store = SqliteStore::open(dir.path().join("kipu-meta.db"))
-            .await
-            .expect("open file");
-        run_conformance(Arc::new(store)).await.expect("conformance");
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn conformance_passes_on_memory() {
-        let store = SqliteStore::open_memory().await.expect("open memory");
-        run_conformance(Arc::new(store)).await.expect("conformance");
-    }
-
-    #[tokio::test]
-    async fn migrations_apply_twice() {
-        let store = SqliteStore::open_memory().await.expect("open memory");
-        store.migrate().await.expect("first run");
-        store.migrate().await.expect("second run");
-    }
-
-    #[tokio::test]
-    async fn migrations_are_idempotent_across_reopening_a_file() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let path = dir.path().join("kipu-meta.db");
-        let first = SqliteStore::open(&path).await.expect("open");
-        first.migrate().await.expect("first migrate");
-        drop(first);
-        let second = SqliteStore::open(&path).await.expect("reopen");
-        second.migrate().await.expect("second migrate");
-    }
-
-    #[tokio::test]
-    async fn foreign_keys_are_enforced() {
-        let store = migrated_memory().await;
-        let on: i64 = sqlx::query_scalar("PRAGMA foreign_keys")
-            .fetch_one(&store.pool)
-            .await
-            .expect("pragma");
-        assert_eq!(on, 1);
-        let orphan = format!(
-            "INSERT INTO repos (id, namespace, name, visibility, storage_backend) \
-             VALUES ('{REPO_ID}', 'nobody', 'x', 'public', 'local')"
-        );
-        assert!(!accepted(&store, &orphan).await);
-    }
-
-    #[tokio::test]
-    async fn file_database_runs_in_wal_mode() {
-        let dir = tempfile::tempdir().expect("temp dir");
-        let store = SqliteStore::open(dir.path().join("kipu-meta.db"))
-            .await
-            .expect("open file");
-        let mode: String = sqlx::query_scalar("PRAGMA journal_mode")
-            .fetch_one(&store.pool)
-            .await
-            .expect("pragma");
-        assert_eq!(mode, "wal");
-    }
-
-    #[tokio::test]
-    async fn schema_rejects_bad_states_handles_and_ids() {
-        let store = migrated_memory().await;
-        let mixed_case = format!(
-            "INSERT INTO namespaces (handle, kind, owner_id) VALUES ('Mixed', 'account', '{OWNER_ID}')"
-        );
-        assert!(!accepted(&store, &mixed_case).await);
-        let lower_handle = format!(
-            "INSERT INTO namespaces (handle, kind, owner_id) VALUES ('bob', 'account', '{OWNER_ID}')"
-        );
-        assert!(accepted(&store, &lower_handle).await);
-        let org_id_as_account = "INSERT INTO accounts (id, handle, display_name, email, \
-             password_hash, created_at) \
-             VALUES ('org_0194f3c2-7a1b-7c3e-9d41-2b8e6f0a5c11', 'bob', 'B', 'b', 'h', 'now')";
-        assert!(!accepted(&store, org_id_as_account).await);
-        let bad_visibility = format!(
-            "INSERT INTO repos (id, namespace, name, visibility, storage_backend) \
-             VALUES ('{REPO_ID}', 'bob', 'x', 'secret', 'local')"
-        );
-        assert!(!accepted(&store, &bad_visibility).await);
-        let upper_hex = format!(
-            "INSERT INTO blobs (blake3, size, backend) VALUES ('{}', 1, 'local')",
-            "A".repeat(64)
-        );
-        assert!(!accepted(&store, &upper_hex).await);
-    }
-
-    #[tokio::test]
-    async fn audit_rows_cannot_be_changed_or_removed() {
-        let store = migrated_memory().await;
-        store
-            .append_audit(AuditEvent {
-                at: "2026-12-15T10:11:00Z".to_owned(),
-                actor: "system".to_owned(),
-                action: "setup.complete".to_owned(),
-                target: String::new(),
-                detail: String::new(),
-                ip: None,
-            })
-            .await
-            .expect("append");
-        assert!(!accepted(&store, "UPDATE audit_events SET actor = 'mallory'").await);
-        assert!(!accepted(&store, "DELETE FROM audit_events").await);
-        assert_eq!(store.list_audit(10).await.expect("list").len(), 1);
-    }
-
-    #[tokio::test]
-    async fn revisions_are_immutable() {
-        let store = migrated_memory().await;
-        seeded_revision(&store).await;
-        assert!(!accepted(&store, "UPDATE revisions SET author_id = author_id").await);
-    }
-
-    #[tokio::test]
-    async fn revision_entries_require_stored_blobs() {
-        let store = migrated_memory().await;
-        seeded_revision(&store).await;
-        let dangling = format!(
-            "INSERT INTO revision_entries (repo_id, revision_id, path, blake3, size, mode) \
-             SELECT repo_id, id, 'x', '{}', 1, 'file' FROM revisions LIMIT 1",
-            "b".repeat(64)
-        );
-        assert!(!accepted(&store, &dangling).await);
-    }
-
-    #[test]
-    fn to_i64_refuses_values_beyond_the_signed_range() {
-        assert_eq!(to_i64(42).unwrap(), 42);
-        assert!(to_i64(u64::MAX).is_err());
-    }
-
-    #[test]
-    fn stored_parsing_reports_corruption() {
-        assert!(stored::<Visibility>("public", "visibility").is_ok());
-        assert!(matches!(
-            stored::<Visibility>("secret", "visibility"),
-            Err(MetaError::Invalid(_))
-        ));
-        assert!(stored_id(IdKind::Repo, OWNER_ID).is_err());
-    }
-
-    /// The SHA-256 hex digest of a test secret.
-    fn hash_of(secret: &str) -> String {
-        Digest::sha256_of(secret.as_bytes()).hex()
-    }
-
-    /// Create an account with the given handle and return it.
-    async fn account(store: &SqliteStore, handle: &str) -> crate::Account {
-        store
-            .create_account(NewAccount {
-                handle: handle.to_owned(),
-                display_name: "Test".to_owned(),
-                email: "test@example.test".to_owned(),
-                password_hash: "argon2id$test".to_owned(),
-                instance_admin: false,
-            })
-            .await
-            .expect("account")
-    }
-
-    #[tokio::test]
-    async fn migration_0002_adds_instance_admin_and_token_created_at() {
-        let store = migrated_memory().await;
-        let account_columns: Vec<String> =
-            sqlx::query_scalar("SELECT name FROM pragma_table_info('accounts')")
-                .fetch_all(&store.pool)
-                .await
-                .expect("accounts columns");
-        assert!(account_columns.iter().any(|c| c == "instance_admin"));
-        let token_columns: Vec<String> =
-            sqlx::query_scalar("SELECT name FROM pragma_table_info('tokens')")
-                .fetch_all(&store.pool)
-                .await
-                .expect("tokens columns");
-        assert!(token_columns.iter().any(|c| c == "created_at"));
-    }
-
-    #[tokio::test]
-    async fn secret_columns_hold_only_what_was_given() {
-        let store = migrated_memory().await;
-        let owner = account(&store, "secret-owner").await;
-        let stored_password: String =
-            sqlx::query_scalar("SELECT password_hash FROM accounts WHERE id = ?")
-                .bind(owner.id.to_string())
-                .fetch_one(&store.pool)
-                .await
-                .expect("password hash");
-        assert_eq!(stored_password, owner.password_hash);
-        let plaintext = "kipu_pat_plaintext_example";
-        let token_hash = hash_of(plaintext);
-        let token = store
-            .create_token(NewToken {
-                owner_id: owner.id.to_string(),
-                name: "ci".to_owned(),
-                token_hash: token_hash.clone(),
-                scopes: vec!["models:read".to_owned()],
-                namespaces: vec![],
-                expires_at: "2030-01-01T00:00:00Z".to_owned(),
-            })
-            .await
-            .expect("token");
-        let stored: String = sqlx::query_scalar("SELECT token_hash FROM tokens WHERE id = ?")
-            .bind(token.id.to_string())
-            .fetch_one(&store.pool)
-            .await
-            .expect("stored hash");
-        assert_eq!(stored, token_hash);
-        let tokens_dump: String = sqlx::query_scalar(
-            "SELECT group_concat(owner_id || ' ' || name || ' ' || token_hash || ' ' || \
-             scopes || ' ' || namespaces || ' ' || expires_at || ' ' || created_at, ' ') \
-             FROM tokens",
-        )
-        .fetch_one(&store.pool)
-        .await
-        .expect("token dump");
-        assert!(!tokens_dump.contains(plaintext));
-        assert!(tokens_dump.contains(&token_hash));
-
-        let cookie_hash = hash_of("session-cookie-value");
-        store
-            .create_session(NewSession {
-                id_hash: cookie_hash.clone(),
-                account_id: owner.id,
-                ip: None,
-                user_agent: None,
-                expires_at: "2030-01-01T00:00:00Z".to_owned(),
-            })
-            .await
-            .expect("session");
-        let session_ids: Vec<String> = sqlx::query_scalar("SELECT id FROM sessions")
-            .fetch_all(&store.pool)
-            .await
-            .expect("session ids");
-        assert_eq!(session_ids, vec![cookie_hash]);
-    }
-
-    #[test]
-    fn token_hashes_must_be_lowercase_hex_of_digest_length() {
-        assert!(require_token_hash(&"a".repeat(HASH_HEX_LEN)).is_ok());
-        assert!(require_token_hash(&hash_of("kipu")).is_ok());
-        let bad = [
-            String::new(),
-            "abc".to_owned(),
-            "A".repeat(HASH_HEX_LEN),
-            "g".repeat(HASH_HEX_LEN),
-            "a".repeat(HASH_HEX_LEN + 1),
-        ];
-        for hash in &bad {
-            assert!(matches!(
-                require_token_hash(hash),
-                Err(MetaError::Invalid(_))
-            ));
-        }
-    }
-
-    #[test]
-    fn profile_fields_are_bounded() {
-        assert!(check_profile(&"n".repeat(DISPLAY_NAME_MAX), "a@example.test").is_ok());
-        assert!(check_profile(&"n".repeat(DISPLAY_NAME_MAX + 1), "a@example.test").is_err());
-        assert!(check_profile("", "a@example.test").is_err());
-        assert!(check_profile("Name", "no-at-sign.example").is_err());
-        assert!(check_profile("Name", "").is_err());
-        let at_limit = format!("{}@x.io", "a".repeat(EMAIL_MAX - 5));
-        assert!(check_profile("Name", &at_limit).is_ok());
-        let over = format!("{}@x.io", "a".repeat(EMAIL_MAX - 4));
-        assert!(check_profile("Name", &over).is_err());
-    }
-
-    #[test]
-    fn stored_lists_round_trip_and_reject_corruption() {
-        let items = vec!["models:read".to_owned(), "models:write".to_owned()];
-        let text = encode_list(&items).expect("encode");
-        assert_eq!(decode_list(&text, "scopes").expect("decode"), items);
-        assert!(matches!(
-            decode_list("not json", "scopes"),
-            Err(MetaError::Invalid(_))
-        ));
-    }
-
-    #[test]
-    fn require_changed_reports_a_missing_row() {
-        assert!(require_changed(1).is_ok());
-        assert!(matches!(require_changed(0), Err(MetaError::NotFound)));
-    }
 }

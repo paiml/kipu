@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: Apache-2.0
+//! PostgreSQL metadata store.
+//!
+//! The statements are shared with the SQLite store: the files in `sql` are compiled once per
+//! database against the types and helpers that this module gives them.
+//!
+//! Every write transaction takes one transaction-level advisory lock first. Writers therefore
+//! queue, as they do on SQLite, and a check at the start of a transaction still holds at its end.
+//! Reads never wait for it.
+
+#[path = "../sql/admin.rs"]
+mod admin;
+#[path = "../sql/gc.rs"]
+mod gc;
+#[path = "../sql/jobs.rs"]
+mod jobs;
+#[path = "../sql/lifecycle.rs"]
+mod lifecycle;
+#[path = "../sql/locations.rs"]
+mod locations;
+#[path = "../sql/maintenance.rs"]
+mod maintenance;
+#[path = "../sql/orgs.rs"]
+mod orgs;
+#[path = "../sql/store.rs"]
+mod store;
+#[path = "../sql/teams.rs"]
+mod teams;
+#[path = "../sql/transfer.rs"]
+mod transfer;
+
+#[cfg(test)]
+mod live_tests;
+
+use std::str::FromStr;
+use std::sync::Arc;
+
+use sqlx::migrate::Migrator;
+use sqlx::postgres::{PgArguments, PgConnectOptions, PgPool, PgPoolOptions, PgRow};
+use sqlx::query::Query;
+use sqlx::{ConnectOptions, PgConnection, Postgres, Transaction};
+use tokio::sync::Mutex;
+
+use crate::Result;
+
+type Conn = PgConnection;
+type Db = Postgres;
+type DbArguments = PgArguments;
+type DbRow = PgRow;
+type Pool = PgPool;
+use PgStore as Store;
+
+static MIGRATOR: Migrator = sqlx::migrate!("./migrations-postgres");
+const POOL_SIZE: u32 = 16;
+/// Advisory lock that a write transaction holds.
+const WRITE_LOCK: i64 = 0x6b69_7075_0001;
+/// Advisory lock that a running server holds on its own connection.
+const SERVER_LOCK: i64 = 0x6b69_7075_0002;
+/// Unfolds the JSON array of digests bound as $3 into rows.
+const UNTRACKED: &str = "SELECT jsonb_array_elements_text(CAST($3 AS JSONB))";
+
+/// PostgreSQL-backed metadata store.
+#[derive(Debug, Clone)]
+pub struct PgStore {
+    pub(crate) pool: PgPool,
+    options: PgConnectOptions,
+    /// The connection that holds the server lock, once claimed.
+    server: Arc<Mutex<Option<PgConnection>>>,
+}
+
+impl PgStore {
+    /// Connect to the database that `url` names. A password given apart from the address replaces
+    /// the one in it.
+    pub async fn open(url: &str, password: Option<&str>) -> Result<Self> {
+        let mut options = PgConnectOptions::from_str(url)?.application_name("kipu");
+        if let Some(password) = password {
+            options = options.password(password);
+        }
+        Self::connect(options).await
+    }
+
+    async fn connect(options: PgConnectOptions) -> Result<Self> {
+        let pool = PgPoolOptions::new()
+            .max_connections(POOL_SIZE)
+            .connect_with(options.clone())
+            .await?;
+        Ok(Self {
+            pool,
+            options,
+            server: Arc::default(),
+        })
+    }
+
+    /// Take the lock that one running server holds on the database. False when another server
+    /// has it. The lock is given back when this store is dropped or its connection ends.
+    pub(crate) async fn take_server_lock(&self) -> Result<bool> {
+        let mut held = self.server.lock().await;
+        if held.is_some() {
+            return Ok(true);
+        }
+        let mut conn = self.options.connect().await?;
+        let taken: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+            .bind(SERVER_LOCK)
+            .fetch_one(&mut conn)
+            .await?;
+        if taken {
+            *held = Some(conn);
+        }
+        Ok(taken)
+    }
+}
+
+/// Begin a transaction that holds the write lock from its first statement.
+async fn begin_write(pool: &Pool) -> std::result::Result<Transaction<'static, Db>, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(WRITE_LOCK)
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+/// Run one statement in a write transaction and return how many rows it changed.
+async fn write_one(
+    pool: &Pool,
+    statement: Query<'_, Db, DbArguments>,
+) -> std::result::Result<u64, sqlx::Error> {
+    let mut tx = begin_write(pool).await?;
+    let done = statement.execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(done.rows_affected())
+}

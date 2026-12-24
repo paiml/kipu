@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The maintenance operations of the SQLite store. The statements are in `sqlite_jobs` and
-//! `sqlite_gc`.
+//! The maintenance operations of the store. The statements are in `jobs` and `gc`.
 
 use async_trait::async_trait;
 use kipu_core::Digest;
 
-use crate::sqlite::SqliteStore;
+use super::Store;
+use super::{gc, jobs};
 use crate::{
-    sqlite_gc as gc, sqlite_jobs as jobs, BlobMark, BlobRecord, Job, JobKind, JobState,
-    MaintenanceStore, Result, RevisionMarks,
+    BlobMark, BlobRecord, Job, JobKind, JobState, MaintenanceStore, Result, RevisionMarks,
 };
 
 #[async_trait]
-impl MaintenanceStore for SqliteStore {
+impl MaintenanceStore for Store {
     async fn start_job(
         &self,
         kind: JobKind,

@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-//! SQLite queries for repository listing, blobs, revisions, references and upload sessions.
+//! Queries for repository listing, blobs, revisions, references and upload sessions.
 
 use kipu_core::{Algorithm, Digest, EntityId, IdKind};
-use sqlx::sqlite::SqliteRow;
-use sqlx::{Row, SqlitePool};
+use sqlx::Row;
 
-use crate::sqlite::{repo_from_row, stored, stored_id, to_i64};
+use super::store::{repo_from_row, stored, stored_id, to_i64};
+use super::{write_one, DbRow, Pool};
 use crate::validate::require_algorithm;
 use crate::{
     BlobRecord, EntryRow, MetaError, NewUpload, RefRecord, Repo, Result, RevisionRecord, Upload,
@@ -14,38 +14,39 @@ use crate::{
 
 const LIST_REPOS: &str = "SELECT id, namespace, name, visibility, storage_backend, \
      default_branch, state, deleted_at FROM repos \
-     WHERE state = 'active' AND (namespace, name) > (?, ?) \
-     ORDER BY namespace, name LIMIT ?";
+     WHERE state = 'active' AND (namespace, name) > ($1, $2) \
+     ORDER BY namespace, name LIMIT $3";
 const REPO_BY_ID: &str = "SELECT id, namespace, name, visibility, storage_backend, \
-     default_branch, state, deleted_at FROM repos WHERE id = ?";
+     default_branch, state, deleted_at FROM repos WHERE id = $1";
 const GET_BLOB: &str = "SELECT blake3, sha256, size, backend FROM blobs \
-     WHERE blake3 = ? AND state = 'present'";
+     WHERE blake3 = $1 AND state = 'present'";
 const GET_REVISION: &str = "SELECT id, manifest_bytes, author_id, created_at \
-     FROM revisions WHERE repo_id = ? AND id = ?";
+     FROM revisions WHERE repo_id = $1 AND id = $2";
 const LIST_ENTRIES: &str = "SELECT path, blake3, size, mode FROM revision_entries \
-     WHERE repo_id = ? AND revision_id = ? ORDER BY path";
-const REVISION_TOTALS: &str = "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM revision_entries \
-     WHERE repo_id = ? AND revision_id = ?";
-const COUNT_REVISIONS: &str = "SELECT COUNT(*) FROM revisions WHERE repo_id = ?";
+     WHERE repo_id = $1 AND revision_id = $2 ORDER BY path";
+const REVISION_TOTALS: &str =
+    "SELECT COUNT(*), CAST(COALESCE(SUM(size), 0) AS BIGINT) FROM revision_entries \
+     WHERE repo_id = $1 AND revision_id = $2";
+const COUNT_REVISIONS: &str = "SELECT COUNT(*) FROM revisions WHERE repo_id = $1";
 const LIST_REFS: &str =
-    "SELECT name, revision_id, updated_at FROM refs WHERE repo_id = ? ORDER BY name";
+    "SELECT name, revision_id, updated_at FROM refs WHERE repo_id = $1 ORDER BY name";
 const INSERT_UPLOAD: &str = "INSERT INTO upload_sessions \
      (id, repo_id, account_id, blake3, sha256, size, backend, state, expires_at) \
-     VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?)";
+     VALUES ($1, $2, $3, $4, $5, $6, $7, 'open', $8)";
 const GET_UPLOAD: &str =
     "SELECT id, repo_id, account_id, blake3, sha256, size, backend, state, expires_at \
-     FROM upload_sessions WHERE id = ?";
+     FROM upload_sessions WHERE id = $1";
 const FIND_UPLOAD: &str =
     "SELECT id, repo_id, account_id, blake3, sha256, size, backend, state, expires_at \
-     FROM upload_sessions WHERE repo_id = ? AND account_id = ? AND blake3 = ? \
-     AND state = 'open' AND expires_at > ? ORDER BY expires_at DESC LIMIT 1";
-const CLOSE_UPLOAD: &str = "UPDATE upload_sessions SET state = ? WHERE id = ? AND state = 'open'";
+     FROM upload_sessions WHERE repo_id = $1 AND account_id = $2 AND blake3 = $3 \
+     AND state = 'open' AND expires_at > $4 ORDER BY expires_at DESC LIMIT 1";
+const CLOSE_UPLOAD: &str = "UPDATE upload_sessions SET state = $1 WHERE id = $2 AND state = 'open'";
 const OPEN_EXPIRED: &str =
-    "SELECT id FROM upload_sessions WHERE state = 'open' AND expires_at <= ?";
+    "SELECT id FROM upload_sessions WHERE state = 'open' AND expires_at <= $1";
 
 /// Active repositories after `(namespace, name)`, in that order.
 pub(crate) async fn list_repos(
-    pool: &SqlitePool,
+    pool: &Pool,
     after: Option<(&str, &str)>,
     limit: u32,
 ) -> Result<Vec<Repo>> {
@@ -60,7 +61,7 @@ pub(crate) async fn list_repos(
 }
 
 /// A repository by id.
-pub(crate) async fn get_repo_by_id(pool: &SqlitePool, id: EntityId) -> Result<Option<Repo>> {
+pub(crate) async fn get_repo_by_id(pool: &Pool, id: EntityId) -> Result<Option<Repo>> {
     let row = sqlx::query(REPO_BY_ID)
         .bind(id.to_string())
         .fetch_optional(pool)
@@ -69,7 +70,7 @@ pub(crate) async fn get_repo_by_id(pool: &SqlitePool, id: EntityId) -> Result<Op
 }
 
 /// The present blob with this BLAKE3 digest.
-pub(crate) async fn get_blob(pool: &SqlitePool, blake3: Digest) -> Result<Option<BlobRecord>> {
+pub(crate) async fn get_blob(pool: &Pool, blake3: Digest) -> Result<Option<BlobRecord>> {
     require_algorithm(&blake3, Algorithm::Blake3)?;
     let row = sqlx::query(GET_BLOB)
         .bind(blake3.hex())
@@ -78,7 +79,7 @@ pub(crate) async fn get_blob(pool: &SqlitePool, blake3: Digest) -> Result<Option
     row.as_ref().map(blob_from_row).transpose()
 }
 
-fn blob_from_row(row: &SqliteRow) -> Result<BlobRecord> {
+fn blob_from_row(row: &DbRow) -> Result<BlobRecord> {
     let blake3: String = row.try_get("blake3")?;
     let sha256: Option<String> = row.try_get("sha256")?;
     let size: i64 = row.try_get("size")?;
@@ -94,7 +95,7 @@ fn blob_from_row(row: &SqliteRow) -> Result<BlobRecord> {
 
 /// One revision of a repository.
 pub(crate) async fn get_revision(
-    pool: &SqlitePool,
+    pool: &Pool,
     repo_id: EntityId,
     id: Digest,
 ) -> Result<Option<RevisionRecord>> {
@@ -106,7 +107,7 @@ pub(crate) async fn get_revision(
     row.as_ref().map(revision_from_row).transpose()
 }
 
-fn revision_from_row(row: &SqliteRow) -> Result<RevisionRecord> {
+fn revision_from_row(row: &DbRow) -> Result<RevisionRecord> {
     let id: String = row.try_get("id")?;
     let author: String = row.try_get("author_id")?;
     Ok(RevisionRecord {
@@ -119,7 +120,7 @@ fn revision_from_row(row: &SqliteRow) -> Result<RevisionRecord> {
 
 /// Files of a revision, ordered by path.
 pub(crate) async fn list_entries(
-    pool: &SqlitePool,
+    pool: &Pool,
     repo_id: EntityId,
     revision: Digest,
 ) -> Result<Vec<EntryRow>> {
@@ -131,7 +132,7 @@ pub(crate) async fn list_entries(
     rows.iter().map(entry_from_row).collect()
 }
 
-fn entry_from_row(row: &SqliteRow) -> Result<EntryRow> {
+fn entry_from_row(row: &DbRow) -> Result<EntryRow> {
     let blake3: String = row.try_get("blake3")?;
     let size: i64 = row.try_get("size")?;
     Ok(EntryRow {
@@ -144,7 +145,7 @@ fn entry_from_row(row: &SqliteRow) -> Result<EntryRow> {
 
 /// Number of files and their total size in one revision.
 pub(crate) async fn revision_totals(
-    pool: &SqlitePool,
+    pool: &Pool,
     repo_id: EntityId,
     revision: Digest,
 ) -> Result<(u64, u64)> {
@@ -157,7 +158,7 @@ pub(crate) async fn revision_totals(
 }
 
 /// The number of revisions of a repository.
-pub(crate) async fn count_revisions(pool: &SqlitePool, repo_id: EntityId) -> Result<u64> {
+pub(crate) async fn count_revisions(pool: &Pool, repo_id: EntityId) -> Result<u64> {
     let count: i64 = sqlx::query_scalar(COUNT_REVISIONS)
         .bind(repo_id.to_string())
         .fetch_one(pool)
@@ -166,7 +167,7 @@ pub(crate) async fn count_revisions(pool: &SqlitePool, repo_id: EntityId) -> Res
 }
 
 /// Branches and tags of a repository, ordered by name.
-pub(crate) async fn list_refs(pool: &SqlitePool, repo_id: EntityId) -> Result<Vec<RefRecord>> {
+pub(crate) async fn list_refs(pool: &Pool, repo_id: EntityId) -> Result<Vec<RefRecord>> {
     let rows = sqlx::query(LIST_REFS)
         .bind(repo_id.to_string())
         .fetch_all(pool)
@@ -174,7 +175,7 @@ pub(crate) async fn list_refs(pool: &SqlitePool, repo_id: EntityId) -> Result<Ve
     rows.iter().map(ref_from_row).collect()
 }
 
-fn ref_from_row(row: &SqliteRow) -> Result<RefRecord> {
+fn ref_from_row(row: &DbRow) -> Result<RefRecord> {
     let revision: String = row.try_get("revision_id")?;
     Ok(RefRecord {
         name: row.try_get("name")?,
@@ -184,7 +185,7 @@ fn ref_from_row(row: &SqliteRow) -> Result<RefRecord> {
 }
 
 /// Open a session for one blob.
-pub(crate) async fn create_upload(pool: &SqlitePool, new: NewUpload) -> Result<()> {
+pub(crate) async fn create_upload(pool: &Pool, new: NewUpload) -> Result<()> {
     require_algorithm(&new.blake3, Algorithm::Blake3)?;
     require_algorithm(&new.sha256, Algorithm::Sha256)?;
     if new.id.kind() != IdKind::Upload {
@@ -192,7 +193,7 @@ pub(crate) async fn create_upload(pool: &SqlitePool, new: NewUpload) -> Result<(
             "upload id has the wrong kind".to_owned(),
         ));
     }
-    sqlx::query(INSERT_UPLOAD)
+    let statement = sqlx::query(INSERT_UPLOAD)
         .bind(new.id.to_string())
         .bind(new.repo_id.to_string())
         .bind(new.account_id.to_string())
@@ -200,14 +201,13 @@ pub(crate) async fn create_upload(pool: &SqlitePool, new: NewUpload) -> Result<(
         .bind(new.sha256.hex())
         .bind(to_i64(new.size)?)
         .bind(new.backend)
-        .bind(new.expires_at)
-        .execute(pool)
-        .await?;
+        .bind(new.expires_at);
+    write_one(pool, statement).await?;
     Ok(())
 }
 
 /// A session by id, in any state.
-pub(crate) async fn get_upload(pool: &SqlitePool, id: EntityId) -> Result<Option<Upload>> {
+pub(crate) async fn get_upload(pool: &Pool, id: EntityId) -> Result<Option<Upload>> {
     let row = sqlx::query(GET_UPLOAD)
         .bind(id.to_string())
         .fetch_optional(pool)
@@ -217,7 +217,7 @@ pub(crate) async fn get_upload(pool: &SqlitePool, id: EntityId) -> Result<Option
 
 /// The open, unexpired session of this account for this blob in this repository.
 pub(crate) async fn find_open_upload(
-    pool: &SqlitePool,
+    pool: &Pool,
     repo_id: EntityId,
     account_id: EntityId,
     blake3: Digest,
@@ -235,20 +235,19 @@ pub(crate) async fn find_open_upload(
 
 /// Move an open session to `state`. False when it was not open.
 pub(crate) async fn set_upload_state(
-    pool: &SqlitePool,
+    pool: &Pool,
     id: EntityId,
     state: UploadState,
 ) -> Result<bool> {
-    let done = sqlx::query(CLOSE_UPLOAD)
+    let statement = sqlx::query(CLOSE_UPLOAD)
         .bind(state.as_str())
-        .bind(id.to_string())
-        .execute(pool)
-        .await?;
-    Ok(done.rows_affected() == 1)
+        .bind(id.to_string());
+    let changed = write_one(pool, statement).await?;
+    Ok(changed == 1)
 }
 
 /// Abort every open session that lapsed at or before `now`, and return their ids.
-pub(crate) async fn expire_uploads(pool: &SqlitePool, now: &str) -> Result<Vec<EntityId>> {
+pub(crate) async fn expire_uploads(pool: &Pool, now: &str) -> Result<Vec<EntityId>> {
     let ids: Vec<String> = sqlx::query_scalar(OPEN_EXPIRED)
         .bind(now)
         .fetch_all(pool)
@@ -263,7 +262,7 @@ pub(crate) async fn expire_uploads(pool: &SqlitePool, now: &str) -> Result<Vec<E
     Ok(expired)
 }
 
-fn upload_from_row(row: &SqliteRow) -> Result<Upload> {
+fn upload_from_row(row: &DbRow) -> Result<Upload> {
     let id: String = row.try_get("id")?;
     let repo_id: String = row.try_get("repo_id")?;
     let account_id: String = row.try_get("account_id")?;

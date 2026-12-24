@@ -50,7 +50,7 @@ rusty-s3 = { version = "0.12", default-features = false, features = ["full", "ru
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "sqlite", "postgres", "tls-rustls-ring-native-roots", "migrate", "macros"] }
 percent-encoding = "2"
 subtle = "2.6"
 tempfile = "3"
