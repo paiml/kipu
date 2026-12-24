@@ -11,6 +11,7 @@ pub mod blob_locks;
 pub mod blob_stores;
 pub mod config;
 pub mod csrf;
+pub mod database_settings;
 pub mod error;
 pub mod gate;
 pub mod http;
@@ -35,6 +36,7 @@ mod access_api;
 mod access_pages;
 mod api_csrf;
 mod api_json;
+mod audience;
 mod browse;
 mod card_data;
 mod card_draft;
@@ -53,8 +55,10 @@ mod job_pages;
 mod jobs_api;
 mod lifecycle;
 mod maintenance;
+mod model_index;
 mod model_pages;
 mod models;
+mod moves;
 mod org_fields;
 mod org_invites;
 mod org_member_pages;
@@ -105,6 +109,12 @@ mod jobs_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
+mod model_index_tests;
+#[cfg(test)]
+mod model_search_tests;
+#[cfg(test)]
+mod moves_tests;
+#[cfg(test)]
 mod operator_tests;
 #[cfg(test)]
 mod org_matrix_tests;
@@ -113,9 +123,15 @@ mod org_pages_tests;
 #[cfg(test)]
 mod orgs_tests;
 #[cfg(test)]
+mod postgres_tests;
+#[cfg(test)]
 mod purge_tests;
 #[cfg(test)]
 mod refs_tests;
+#[cfg(test)]
+mod restore_tests;
+#[cfg(test)]
+mod search_privacy_tests;
 #[cfg(test)]
 mod settings_pages_tests;
 #[cfg(test)]

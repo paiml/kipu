@@ -31,8 +31,9 @@ Kipu runs as one Rust binary. The control plane (accounts, permissions, manifest
 - Hosting models: create one in the browser or with `kipu model create`, push a directory with `kipu push` (resumable, multi-part, content-addressed), pull it with `kipu pull`, and read its card, files, history and revisions in the browser. Files can also be added, and the model card edited, in the browser.
 - Organizations with members, invitations and teams, and roles on single models for accounts and teams, in the browser or with `kipu org`, `kipu team` and `kipu model access`.
 - Branches and tags, visibility levels (including View-only), soft delete with restore, purging a file's bytes, garbage collection of unused files and an integrity check of the stored ones.
-- Browsing and searching models, with a sidebar of categories, libraries, licenses and owners.
-- Blobs on a local path or in an S3-compatible bucket, chosen per model. SMB storage, single sign-on and PostgreSQL are not built yet.
+- Browsing and searching models by name and by the words of their cards, in the browser or with `kipu ls`, with a sidebar of categories, libraries, licenses and owners.
+- Blobs on a local path or in an S3-compatible bucket, chosen per model. A model can be moved to another backend later.
+- SQLite or PostgreSQL for the metadata, with backup and restore on either. Single sign-on is not built yet.
 
 ## Try it
 

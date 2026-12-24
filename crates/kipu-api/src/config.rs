@@ -2,8 +2,7 @@
 //! Server configuration, read from the TOML file described in the operator guide.
 //!
 //! Parsing and validation are separate small steps so each rule can be tested on its own.
-//! The `smb` storage kind is not built yet: it is rejected with a "not yet supported" error
-//! at startup. Credentials of `s3` storage are referenced here and read at startup.
+//! Credentials of `s3` storage and the PostgreSQL password are referenced here and read at startup.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -13,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::database_settings::{resolve_database, DatabaseConfig, DATABASE_FILE};
 use crate::s3_settings::{S3Settings, SettingsError};
 
 /// Files searched, in order, when no `--config` path is given.
@@ -24,10 +24,6 @@ pub const DEFAULT_STORAGE: &str = "default";
 /// Listen address used when the configuration does not name one: loopback only.
 pub const DEFAULT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 8080);
 
-const SQLITE_PREFIX: &str = "sqlite://";
-const POSTGRES_PREFIXES: [&str; 2] = ["postgres://", "postgresql://"];
-const DATABASE_FILE: &str = "kipu.db";
-
 /// Validated server configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -35,8 +31,8 @@ pub struct Config {
     pub data_dir: PathBuf,
     /// Listener and public address.
     pub server: ServerConfig,
-    /// Path of the SQLite database file.
-    pub database_path: PathBuf,
+    /// The metadata database: a SQLite file or a PostgreSQL server.
+    pub database: DatabaseConfig,
     /// Blob backends by name.
     pub storage: BTreeMap<String, StorageKind>,
     /// Administrator to create at startup, when configured.
@@ -140,12 +136,19 @@ pub enum ConfigError {
     /// `server.base_url` is not an http or https URL.
     #[error("server.base_url {0:?} must be an http:// or https:// address with a host")]
     InvalidBaseUrl(String),
-    /// `database.url` is neither a SQLite nor a supported database URL.
-    #[error("database.url {0:?} must be sqlite:///path/to/file.db")]
-    UnsupportedDatabase(String),
-    /// A feature named in the configuration is planned but not built.
-    #[error("{0} is not yet supported")]
-    NotYetSupported(String),
+    /// `database.url` is neither a SQLite nor a PostgreSQL address. The address is not shown,
+    /// because it may hold a password.
+    #[error("database.url must be sqlite:///path/to/file.db or postgres://user@host:5432/name")]
+    UnsupportedDatabase,
+    /// `database.url` holds a password. The address must not, so the error never shows it.
+    #[error("database.url must not hold a password; write it in database.password = \"env:NAME\" or \"file:/path\" instead")]
+    PasswordInAddress,
+    /// `database.password` is not an `env:NAME` or `file:/absolute/path` reference.
+    #[error("database.password must be env:NAME or file:/absolute/path; a password is not accepted inline")]
+    InvalidPassword,
+    /// `database.password` is set for SQLite, which has no password.
+    #[error("database.password applies to PostgreSQL only; remove it for SQLite")]
+    PasswordWithSqlite,
     /// A storage section names a kind that does not exist.
     #[error("storage.{name}: unknown kind {kind:?}")]
     UnknownStorageKind {
@@ -197,7 +200,7 @@ impl Config {
                 listen: DEFAULT_ADDR,
                 base_url: format!("http://{DEFAULT_ADDR}"),
             },
-            database_path: data_dir.join(DATABASE_FILE),
+            database: DatabaseConfig::Sqlite(data_dir.join(DATABASE_FILE)),
             storage: default_storage(&data_dir),
             bootstrap: None,
             limits: Limits::default(),
@@ -260,22 +263,6 @@ pub fn normalize_base_url(text: &str) -> Option<String> {
     (!rest.is_empty() && !trimmed.contains(char::is_whitespace)).then(|| trimmed.to_owned())
 }
 
-/// Turn a `database.url` into a file path. Only `sqlite:///path` is built today.
-pub fn database_path_from_url(url: &str) -> Result<PathBuf, ConfigError> {
-    if let Some(path) = url.strip_prefix(SQLITE_PREFIX).filter(|p| !p.is_empty()) {
-        return Ok(PathBuf::from(path));
-    }
-    if POSTGRES_PREFIXES
-        .iter()
-        .any(|prefix| url.starts_with(prefix))
-    {
-        return Err(ConfigError::NotYetSupported(
-            "PostgreSQL database URLs".to_owned(),
-        ));
-    }
-    Err(ConfigError::UnsupportedDatabase(url.to_owned()))
-}
-
 /// Raw `kipu.toml`, exactly as written. Validation happens in [`RawConfig::resolve`].
 #[derive(Debug, Deserialize, Default)]
 #[serde(deny_unknown_fields, default)]
@@ -302,10 +289,11 @@ struct RawServer {
 #[serde(deny_unknown_fields, default)]
 struct RawDatabase {
     url: Option<String>,
+    password: Option<String>,
 }
 
 /// Raw `[storage.<name>]` table. Keys other than `kind` and `root` are kept in `rest` and
-/// checked by the kind that reads them; `smb` ignores them until that backend exists.
+/// checked by the kind that reads them.
 #[derive(Debug, Deserialize)]
 struct RawStorage {
     kind: String,
@@ -330,7 +318,11 @@ impl RawConfig {
             .unwrap_or_else(|| PathBuf::from(DEFAULT_DATA_DIR));
         let listen = resolve_listen(self.server.listen.as_deref())?;
         let base_url = resolve_base_url(self.server.base_url.as_deref(), listen)?;
-        let database_path = resolve_database(self.database.url.as_deref(), &data_dir)?;
+        let database = resolve_database(
+            self.database.url.as_deref(),
+            self.database.password.as_deref(),
+            &data_dir,
+        )?;
         let storage = resolve_storage(self.storage, &data_dir)?;
         let bootstrap = resolve_bootstrap(self.bootstrap)?;
         let limits = resolve_limits(self.limits)?;
@@ -338,7 +330,7 @@ impl RawConfig {
         Ok(Config {
             data_dir,
             server: ServerConfig { listen, base_url },
-            database_path,
+            database,
             storage,
             bootstrap,
             limits,
@@ -379,11 +371,6 @@ fn resolve_base_url(raw: Option<&str>, listen: SocketAddr) -> Result<String, Con
     normalize_base_url(&text).ok_or_else(|| ConfigError::InvalidBaseUrl(text.clone()))
 }
 
-/// Resolve `database.url` into a path, defaulting to `kipu.db` under the data directory.
-fn resolve_database(raw: Option<&str>, data_dir: &Path) -> Result<PathBuf, ConfigError> {
-    raw.map_or_else(|| Ok(data_dir.join(DATABASE_FILE)), database_path_from_url)
-}
-
 /// Validate every `[storage.<name>]` table. With none, the default local backend is used.
 /// Otherwise a backend named `default` must exist, because new models use it.
 fn resolve_storage(
@@ -404,14 +391,11 @@ fn resolve_storage(
     }
 }
 
-/// Validate one storage table. Unbuilt kinds are rejected here, at startup.
+/// Validate one storage table. An unknown kind is rejected here, at startup.
 fn resolve_storage_entry(name: &str, raw: RawStorage) -> Result<StorageKind, ConfigError> {
     match raw.kind.as_str() {
         "local" => resolve_local(name, raw),
         "s3" => resolve_s3(name, &raw),
-        "smb" => Err(ConfigError::NotYetSupported(format!(
-            "storage backend kind \"smb\" (storage.{name})"
-        ))),
         other => Err(ConfigError::UnknownStorageKind {
             name: name.to_owned(),
             kind: other.to_owned(),
@@ -482,7 +466,10 @@ mod tests {
         assert_eq!(config.server.listen, DEFAULT_ADDR);
         assert_eq!(config.server.base_url, "http://127.0.0.1:8080");
         assert_eq!(config.data_dir, PathBuf::from(DEFAULT_DATA_DIR));
-        assert_eq!(config.database_path, PathBuf::from("./data/kipu.db"));
+        assert_eq!(
+            config.database,
+            DatabaseConfig::Sqlite(PathBuf::from("./data/kipu.db"))
+        );
         assert_eq!(
             config.storage[DEFAULT_STORAGE],
             StorageKind::Local {
@@ -498,7 +485,10 @@ mod tests {
         assert_eq!(config.data_dir, PathBuf::from("/var/lib/kipu"));
         assert_eq!(config.server.listen, DEFAULT_ADDR);
         assert_eq!(config.server.base_url, "https://kipu.example.internal");
-        assert_eq!(config.database_path, PathBuf::from("/var/lib/kipu/kipu.db"));
+        assert_eq!(
+            config.database,
+            DatabaseConfig::Sqlite(PathBuf::from("/var/lib/kipu/kipu.db"))
+        );
         assert_eq!(
             config.storage[DEFAULT_STORAGE],
             StorageKind::Local {
@@ -632,12 +622,6 @@ mod tests {
     }
 
     #[test]
-    fn smb_storage_is_rejected_as_not_yet_supported() {
-        let text = "[storage.nas]\nkind = \"smb\"\nshare = \"//nas/models\"\n";
-        assert!(matches!(parse(text), Err(ConfigError::NotYetSupported(_))));
-    }
-
-    #[test]
     fn unknown_storage_kind_is_rejected() {
         let text = "[storage.x]\nkind = \"ftp\"\nroot = \"/x\"\n";
         assert!(matches!(
@@ -677,31 +661,24 @@ mod tests {
     }
 
     #[test]
-    fn database_url_accepts_absolute_sqlite_paths() {
+    fn database_table_selects_postgres_with_a_password_reference() {
+        let text = "[database]\nurl = \"postgres://kipu@db/kipu\"\npassword = \"env:KIPU_DB\"\n";
+        let config = parse(text).unwrap();
+        let DatabaseConfig::Postgres(settings) = &config.database else {
+            panic!("database should be PostgreSQL");
+        };
+        assert_eq!(settings.url, "postgres://kipu@db/kipu");
         assert_eq!(
-            database_path_from_url("sqlite:///var/lib/kipu/kipu.db").unwrap(),
-            PathBuf::from("/var/lib/kipu/kipu.db")
+            settings.password,
+            Some(CredentialRef::Env("KIPU_DB".to_owned()))
         );
     }
 
     #[test]
-    fn postgres_database_is_not_yet_supported() {
-        assert!(matches!(
-            database_path_from_url("postgres://db/kipu"),
-            Err(ConfigError::NotYetSupported(_))
-        ));
-    }
-
-    #[test]
-    fn other_or_empty_database_urls_are_rejected() {
-        assert!(matches!(
-            database_path_from_url("mysql://db/kipu"),
-            Err(ConfigError::UnsupportedDatabase(_))
-        ));
-        assert!(matches!(
-            database_path_from_url("sqlite://"),
-            Err(ConfigError::UnsupportedDatabase(_))
-        ));
+    fn database_table_refuses_an_address_with_a_password() {
+        let text = "[database]\nurl = \"postgres://kipu:hunter2@db/kipu\"\n";
+        let shown = parse(text).unwrap_err().to_string();
+        assert!(!shown.contains("hunter2"), "{shown}");
     }
 
     #[test]

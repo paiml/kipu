@@ -4,17 +4,18 @@
 //! tests need no server.
 
 use std::future::Future;
+use std::io::IsTerminal;
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
 use kipu_client::{Client, ClientError};
 use kipu_core::wire_jobs::{
     FileTotals, FsckProblem, FsckReport, FsckStorage, GcReport, GcStorage, JobInfo, JobReport,
-    JobRequest,
+    JobRequest, MoveReport,
 };
 
 use crate::cli::GlobalArgs;
-use crate::cli_jobs::{FsckArgs, GcArgs};
+use crate::cli_jobs::{FsckArgs, GcArgs, MoveArgs};
 use crate::commands::{connect, remote_error};
 use crate::output::human_bytes;
 
@@ -44,6 +45,8 @@ const FAILED_REASON: &str = "the job failed";
 const INTERRUPTED_REASON: &str = "the job was interrupted";
 /// Reason given when an integrity check is not clean.
 const NOT_CLEAN_REASON: &str = "the integrity check is not clean";
+/// Reason given when a move left the model where it was.
+const NOT_MOVED_REASON: &str = "the model was not moved";
 
 /// `kipu gc`: start a garbage collection, wait for it and print what it did.
 pub(crate) async fn gc(global: &GlobalArgs, args: GcArgs) -> Result<()> {
@@ -57,18 +60,48 @@ pub(crate) async fn fsck(global: &GlobalArgs, args: FsckArgs) -> Result<()> {
     run(&client, args.request(), POLL_INTERVAL).await
 }
 
+/// `kipu model move`: start the move, wait for it and print what it did.
+pub(crate) async fn move_model(client: &Client, args: MoveArgs) -> Result<()> {
+    run(client, args.request(), POLL_INTERVAL).await
+}
+
 /// Start the run, poll it every `interval` until it ends, print its report and decide the exit.
 async fn run(client: &Client, request: JobRequest, interval: Duration) -> Result<()> {
     let started = client.start_job(&request).await.map_err(remote_error)?;
     eprintln!("started job {}", started.id);
     let id = started.id;
-    let job = wait_for(started, interval, || client.job(id))
+    let show_progress = std::io::stderr().is_terminal();
+    let job = wait_for(started, interval, || fetch_job(client, id, show_progress))
         .await
         .map_err(remote_error)?;
     for line in job_lines(&job) {
         println!("{line}");
     }
     verdict(&job).map_err(|reason| anyhow!(reason))
+}
+
+/// One poll of a run. When `show_progress` is set, the progress of a running job is printed to
+/// standard error.
+async fn fetch_job(client: &Client, id: u64, show_progress: bool) -> Result<JobInfo, ClientError> {
+    let job = client.job(id).await?;
+    if show_progress {
+        if let Some(line) = progress_line(&job) {
+            eprintln!("{line}");
+        }
+    }
+    Ok(job)
+}
+
+/// The progress line of a running job: files and bytes done out of the total.
+pub(crate) fn progress_line(job: &JobInfo) -> Option<String> {
+    let progress = job.progress?;
+    Some(format!(
+        "Progress: {} of {} files, {} of {}.",
+        progress.done.files,
+        progress.total.files,
+        human_bytes(progress.done.bytes),
+        human_bytes(progress.total.bytes),
+    ))
 }
 
 /// Poll a run until it is no longer running. The run is fetched again after each `interval`.
@@ -126,6 +159,7 @@ fn report_lines(report: Option<&JobReport>) -> Vec<String> {
     match report {
         Some(JobReport::Gc(report)) => gc_lines(report),
         Some(JobReport::Fsck(report)) => fsck_lines(report),
+        Some(JobReport::Move(report)) => move_lines(report),
         Some(JobReport::Error(reason)) => vec![format!("The job could not run: {reason}")],
         None => Vec::new(),
     }
@@ -146,12 +180,43 @@ pub(crate) fn verdict(job: &JobInfo) -> Result<(), &'static str> {
     match job.state.as_str() {
         SUCCEEDED => match job.report.as_ref() {
             Some(JobReport::Fsck(report)) if !report.is_clean() => Err(NOT_CLEAN_REASON),
+            Some(JobReport::Move(report)) if report.error.is_some() => Err(NOT_MOVED_REASON),
             Some(JobReport::Error(_)) => Err(FAILED_REASON),
             _ => Ok(()),
         },
         "interrupted" => Err(INTERRUPTED_REASON),
         _ => Err(FAILED_REASON),
     }
+}
+
+/// The report of a move: the model that moved and its files, or the reason it stayed where it was.
+/// A complete move says that the old files are left to garbage collection.
+pub(crate) fn move_lines(report: &MoveReport) -> Vec<String> {
+    if let Some(reason) = &report.error {
+        return vec![
+            format!(
+                "Model {} was not moved from {}: {reason}",
+                report.model, report.from
+            ),
+            format!("Model {} stays on {}.", report.model, report.from),
+        ];
+    }
+    vec![
+        format!(
+            "Moved model {} from {} to {}.",
+            report.model, report.from, report.to
+        ),
+        format!(
+            "Copied {}, {} were already on {}.",
+            totals(report.copied),
+            totals(report.present),
+            report.to
+        ),
+        format!(
+            "The files on {} are left to garbage collection; they are removed once they are due.",
+            report.from
+        ),
+    ]
 }
 
 /// The report of a garbage collection: the totals, one line per backend, and the hint to confirm

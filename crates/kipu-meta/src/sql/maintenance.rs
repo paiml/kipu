@@ -2,12 +2,13 @@
 //! The maintenance operations of the store. The statements are in `jobs` and `gc`.
 
 use async_trait::async_trait;
-use kipu_core::Digest;
+use kipu_core::{Digest, EntityId};
 
 use super::Store;
-use super::{gc, jobs};
+use super::{gc, jobs, moves};
 use crate::{
-    BlobMark, BlobRecord, Job, JobKind, JobState, MaintenanceStore, Result, RevisionMarks,
+    BackendSwitch, BlobMark, BlobRecord, Job, JobKind, JobState, MaintenanceStore, Result,
+    RevisionMarks,
 };
 
 #[async_trait]
@@ -36,6 +37,23 @@ impl MaintenanceStore for Store {
 
     async fn list_jobs(&self, limit: u32) -> Result<Vec<Job>> {
         jobs::list_jobs(&self.pool, limit).await
+    }
+
+    async fn set_job_progress(&self, id: u64, progress: &str) -> Result<bool> {
+        moves::set_job_progress(&self.pool, id, progress).await
+    }
+
+    async fn repo_blobs(&self, repo_id: EntityId) -> Result<Vec<BlobRecord>> {
+        moves::repo_blobs(&self.pool, repo_id).await
+    }
+
+    async fn switch_backend(
+        &self,
+        repo_id: EntityId,
+        from: &str,
+        to: &str,
+    ) -> Result<BackendSwitch> {
+        moves::switch_backend(&self.pool, repo_id, from, to).await
     }
 
     async fn latest_job(&self, kind: JobKind) -> Result<Option<Job>> {

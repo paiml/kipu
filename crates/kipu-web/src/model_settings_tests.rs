@@ -140,3 +140,55 @@ fn the_settings_page_escapes_its_messages() {
     assert!(!html.contains("<script>alert(1)"));
     assert!(html.contains(ESCAPED));
 }
+
+const MOVE_TARGETS: [&str; 2] = ["archive", "cold"];
+
+fn move_form<'a>(targets: &'a [&'a str]) -> MoveForm<'a> {
+    MoveForm {
+        action: "/models/ada/weights/settings/move",
+        csrf: "csrf-abc",
+        current: "default",
+        targets,
+    }
+}
+
+fn render_with_move(move_to: Option<&MoveForm<'_>>) -> String {
+    model_settings_page_with_move(&viewer(), &admin_header(), &form(), move_to).into_string()
+}
+
+#[test]
+fn the_move_panel_is_absent_when_there_is_no_view() {
+    let html = render_with_move(None);
+    assert!(!html.contains("Move to other storage"));
+    assert!(!html.contains("/settings/move"));
+    assert_eq!(html, render(&form()));
+}
+
+#[test]
+fn the_move_panel_says_the_model_keeps_working_and_that_collection_removes_the_old_files() {
+    let html = render_with_move(Some(&move_form(&MOVE_TARGETS)));
+    assert!(html.contains("Move to other storage"));
+    assert!(html.contains("The model keeps working during the move."));
+    assert!(html.contains("The old files on default are removed later by garbage collection."));
+}
+
+#[test]
+fn the_move_panel_offers_each_target_and_posts_with_csrf() {
+    let html = render_with_move(Some(&move_form(&MOVE_TARGETS)));
+    assert!(html.contains("action=\"/models/ada/weights/settings/move\""));
+    assert!(html.contains("<option value=\"archive\">archive</option>"));
+    assert!(html.contains("<option value=\"cold\">cold</option>"));
+    assert_csrf_in_every_form(&html, "csrf-abc");
+    assert_every_field_labelled(&html);
+}
+
+#[test]
+fn the_move_panel_escapes_backend_names() {
+    let targets = [PAYLOAD];
+    let html = render_with_move(Some(&MoveForm {
+        current: PAYLOAD,
+        ..move_form(&targets)
+    }));
+    assert!(!html.contains("<script>alert(1)"));
+    assert!(html.contains(ESCAPED));
+}

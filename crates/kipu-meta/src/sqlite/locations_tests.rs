@@ -1,37 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Tests of the SQLite store: locations.
 
-use std::path::Path;
-
 use kipu_core::{Digest, EntityId, Visibility};
 use sqlx::migrate::Migrator;
 
+use super::earlier_schemas::write_migrations_before;
 use crate::conformance::{new_account, request, MAIN};
 use crate::SqliteStore;
 use crate::{EntryRow, MetadataStore, NewRepo};
 
 const CREATED: &str = "2026-12-15T10:11:00Z";
-const EARLIER: [(&str, &str); 3] = [
-    (
-        "0001_init.sql",
-        include_str!("../../migrations/0001_init.sql"),
-    ),
-    (
-        "0002_instance_admin.sql",
-        include_str!("../../migrations/0002_instance_admin.sql"),
-    ),
-    (
-        "0003_upload_sessions.sql",
-        include_str!("../../migrations/0003_upload_sessions.sql"),
-    ),
-];
-
-/// Write the migrations that predate 0005 to `dir`, so the migrator can apply only them.
-fn write_earlier_migrations(dir: &Path) {
-    for (name, sql) in EARLIER {
-        std::fs::write(dir.join(name), sql).expect("write migration");
-    }
-}
 
 /// Insert a blob, a repository's first revision and its reference with plain statements,
 /// because the store's own commit path needs the location table that 0005 creates.
@@ -152,7 +130,7 @@ async fn populated_database_migrates_and_takes_new_commits() {
     let dir = tempfile::tempdir().expect("tempdir");
     let earlier = dir.path().join("earlier");
     std::fs::create_dir(&earlier).expect("create migrations dir");
-    write_earlier_migrations(&earlier);
+    write_migrations_before(5, &earlier);
     let store = SqliteStore::open(dir.path().join("kipu.db"))
         .await
         .expect("open file database");

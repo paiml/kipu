@@ -8,14 +8,14 @@ Kipu is one Rust binary that serves a web interface, a versioned JSON API and a 
 - **One API.** The web interface, the command-line client and third-party tools use the same `/api/v1` endpoints.
 - **Immutable, content-addressed data.** A file is a blob named by its BLAKE3 digest. A revision is an immutable manifest of digests. Only named references (branches and tags) move.
 - **Metadata and bytes are separate.** Accounts, permissions, manifests and references never depend on where blobs are stored.
-- **Boring operations.** A single binary, SQLite by default, a plain TOML configuration file and ordinary backups.
+- **Boring operations.** A single binary, SQLite by default or PostgreSQL, a plain TOML configuration file and ordinary backups.
 
 ## Crates
 
 | Crate | Responsibility |
 | --- | --- |
 | `kipu-core` | Digests, ids, roles, visibility, the manifest format, name and path rules, URL helpers and wire types. No I/O. |
-| `kipu-meta` | The `MetadataStore` trait, its SQLite implementation, migrations and a conformance suite any implementation must pass. |
+| `kipu-meta` | The `MetadataStore` trait, its SQLite and PostgreSQL implementations, migrations, the backup format and a conformance suite any implementation must pass. |
 | `kipu-storage` | The `BlobStore` trait, the local and S3 backends and their shared conformance suite. |
 | `kipu-api` | The HTTP service (axum): authentication, the JSON API, the upload and download paths, and the page handlers. |
 | `kipu-web` | Server-rendered HTML (maud), the stylesheet and the small scripts the pages load. |
@@ -33,13 +33,27 @@ A model lives at `{namespace}/{name}`. A namespace is an account's handle or an 
 
 ## Storage
 
-Metadata lives in a database behind `MetadataStore`; blobs live in a named backend behind `BlobStore`. The local backend writes `{root}/blobs/blake3/{aa}/{bb}/{digest}`, through a temporary file that is hashed, synced and renamed into place, so a blob is never visible half written.
+Metadata lives in a SQLite file or a PostgreSQL database behind `MetadataStore`; blobs live in a named backend behind `BlobStore`. The local backend writes `{root}/blobs/blake3/{aa}/{bb}/{digest}`, through a temporary file that is hashed, synced and renamed into place, so a blob is never visible half written.
 
 The S3 backend writes `{prefix}blobs/blake3/{aa}/{digest}` to one bucket. Small blobs are sent in one request. Larger ones use a multipart upload that is completed only after the digest of all the bytes matched, and is aborted otherwise. Clients never talk to the bucket: uploads and downloads pass through the server, which checks permissions and digests on the way.
 
-Several backends can be configured. A repository is bound to one when it is created, and all its files live there. The database records which backends hold each blob, so the same file in two repositories on different backends is stored on both, and a purge removes it from every one of them.
+Several backends can be configured. A repository is bound to one at a time, and all its files live there. The database records which backends hold each blob, so the same file in two repositories on different backends is stored on both, and a purge removes it from every one of them.
 
-The traits are the contract for further backends. Each backend must pass the shared conformance suite, and the same suite runs against the in-memory and file-based SQLite stores.
+A **move** copies a repository's files to another backend while the repository stays in use. Each file is verified against its digest as it is written. Then one transaction checks that every file is there and binds the repository to the new backend. Files that were pushed during the copy make that check fail, and the copy runs again for them. The old copies stay until garbage collection removes them.
+
+### Database
+
+Both databases run the same statements, so they cannot drift apart: the few that differ, such as word search, are small helpers of each store. Writers queue in both, on SQLite by its write lock and on PostgreSQL by one advisory lock, so a check at the start of a transaction still holds when it commits.
+
+One server runs on a database at a time, because jobs and the per-file locks live inside the server. On PostgreSQL a server holds a lock for as long as it runs, and a second one refuses to start.
+
+A **backup** is a file of JSON lines, one per row, read in one snapshot while the server keeps running. It does not depend on the database it came from, so it can be restored into the other one.
+
+### Search
+
+What a model's default branch says about itself is copied to an index in the database after every push: its size, task, tags, library, license and the words of its card. The list of models, its totals and the sidebar counts are answered by queries over that index which apply the access rules themselves, so no number reveals a model that the caller may not see. A purge refreshes the index of the models that listed the file. At startup the server fills in what the index lacks.
+
+The traits are the contract for further backends. Each blob backend must pass one shared conformance suite, and each database another: in-memory SQLite, SQLite in a file, and PostgreSQL (`scripts/postgres-conformance.sh`).
 
 ## Push and pull
 
@@ -86,11 +100,11 @@ Sign-ins, token and profile changes, organization, team and access changes, visi
 - **Garbage collection** removes revisions that no branch or tag leads to, and blobs that no revision lists. Reachability follows the parents of every revision, so history stays complete. A run first marks what is unused; only a mark older than the grace period allows a removal, and it is checked again in the transaction that gives the blob up. The database row goes before the bytes, so a crash leaves an unlisted file for the next run and never a listed file without bytes. A per-blob lock keeps a removal apart from an upload of the same bytes.
 - **Integrity check** compares each backend with the database and re-hashes the files. It only reports.
 
-Both run as jobs inside the server, one at a time. A job that was running when the server stopped is shown as interrupted.
+Both run as jobs inside the server, as do moves, one at a time. A job that was running when the server stopped is shown as interrupted.
 
 ## Web interface
 
-Pages are rendered on the server and work without JavaScript. Small scripts add the theme toggle, copy buttons, the browser uploader, the live preview of the card editor, the landing-page dust background and live search. All assets are served from the same origin under a strict Content Security Policy: no inline script or style, no remote fonts or images. Light and dark themes follow the system setting and can be switched by hand. The `/models` page lists the models the caller may see, newest first, with a sidebar of categories, libraries, licenses and owners.
+Pages are rendered on the server and work without JavaScript. Small scripts add the theme toggle, copy buttons, the browser uploader, the live preview of the card editor, the landing-page dust background and live search. All assets are served from the same origin under a strict Content Security Policy: no inline script or style, no remote fonts or images. Light and dark themes follow the system setting and can be switched by hand. The `/models` page lists the models the caller may see, a page at a time, newest first unless sorted by name or size, with a sidebar of categories, libraries, licenses and owners.
 
 ### Model card editor
 

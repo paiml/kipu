@@ -4,13 +4,19 @@
 //! Implementations live in [`sqlite`] and [`postgres`]. The shared [`conformance`] suite is what every
 //! implementation must pass.
 
+mod backup;
+mod backup_format;
+mod backup_tables;
 pub mod conformance;
 mod conformance_admin;
+mod conformance_backup;
 mod conformance_gc;
 mod conformance_jobs;
 mod conformance_lifecycle;
 mod conformance_locations;
+mod conformance_moves;
 mod conformance_orgs;
+mod conformance_search;
 mod conformance_teams;
 mod conformance_transfer;
 mod lifecycle;
@@ -18,6 +24,7 @@ mod maintenance;
 mod orgs;
 #[allow(clippy::duplicate_mod)] // Both stores compile the statements in `sql`.
 pub mod postgres;
+mod search;
 #[allow(clippy::duplicate_mod)] // Both stores compile the statements in `sql`.
 pub mod sqlite;
 mod teams;
@@ -29,13 +36,22 @@ use std::str::FromStr;
 use async_trait::async_trait;
 use kipu_core::{CoreError, Digest, EntityId, Visibility};
 
+pub use backup::{
+    BackupEnd, BackupError, BackupHeader, BackupStore, BACKUP_FORMAT, BACKUP_VERSION,
+};
 pub use lifecycle::Tombstone;
-pub use maintenance::{BlobMark, Job, JobKind, JobState, MaintenanceStore, RevisionMarks};
+pub use maintenance::{
+    BackendSwitch, BlobMark, Job, JobKind, JobState, MaintenanceStore, RevisionMarks,
+};
 pub use orgs::{
     FieldVisibility, Invitation, InviteOutcome, Member, MemberChange, Org, OrgDeletion, OrgProfile,
     OrgStore,
 };
 pub use postgres::PgStore;
+pub use search::{
+    index_text, words, Audience, FoundHead, FoundModel, ModelCounts, ModelFilter, ModelIndex,
+    ModelPage, ModelSort, ModelStart, SearchStore, MAX_INDEX_TEXT,
+};
 pub use sqlite::SqliteStore;
 pub use teams::{AccountGrants, RepoGrant, Subject, Team, TeamStore};
 pub use transfer::{NewUpload, RefRecord, RevisionRecord, Upload, UploadState};
@@ -392,7 +408,9 @@ pub enum AdminChange {
 
 /// Control-plane storage: settings, accounts, repositories, revisions, refs and audit.
 #[async_trait]
-pub trait MetadataStore: OrgStore + TeamStore + MaintenanceStore {
+pub trait MetadataStore:
+    OrgStore + TeamStore + MaintenanceStore + SearchStore + BackupStore
+{
     /// Apply every pending schema migration. Safe to call repeatedly.
     async fn migrate(&self) -> Result<()>;
     /// Claim the database for this server for as long as the store lives. False when another

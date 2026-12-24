@@ -11,7 +11,7 @@ use sqlx::{AssertSqlSafe, Row};
 
 use super::locations::blob_from_row;
 use super::transfer::{hex_digest, stored_size};
-use super::{begin_write, Conn, DbRow, Pool, UNTRACKED};
+use super::{begin_write, json_rows, Conn, DbRow, Pool};
 use crate::validate::require_algorithm;
 use crate::{BlobMark, BlobRecord, Result, RevisionMarks};
 
@@ -30,7 +30,7 @@ const USED_ON: &str = "used (blake3) AS ( \
      UNION SELECT blake3 FROM upload_sessions \
      WHERE backend = $1 AND state = 'open' AND expires_at > $2)";
 /// The blobs located on the backend and the untracked digests of the call. Binds the JSON array of
-/// the untracked digests as $3, which `UNTRACKED` unfolds into rows.
+/// the untracked digests as $3, which `json_rows` unfolds into rows.
 const CANDIDATES: &str = "candidates (blake3) AS ( \
      SELECT blake3 FROM blob_locations WHERE backend = $1 UNION";
 
@@ -107,8 +107,9 @@ fn fill_doomed() -> AssertSqlSafe<String> {
 
 /// Prefix a statement with the candidates and the used blobs of one backend.
 fn with_used_blobs(body: &str) -> AssertSqlSafe<String> {
+    let untracked = json_rows(3);
     AssertSqlSafe(format!(
-        "WITH RECURSIVE {REACHABLE}, {CANDIDATES} {UNTRACKED}), {USED_ON} {body}"
+        "WITH RECURSIVE {REACHABLE}, {CANDIDATES} {untracked}), {USED_ON} {body}"
     ))
 }
 

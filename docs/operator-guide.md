@@ -8,11 +8,11 @@ This guide is for the person who runs a Kipu instance. For how the system works,
 
 | Mode | Control plane | Blobs | Typical use |
 | --- | --- | --- | --- |
-| Single node | SQLite | Local path | One workstation or laptop, fully offline. |
-| Team | SQLite or PostgreSQL | S3-compatible or SMB, behind a reverse proxy | A lab or company on a private network. |
+| Single node | SQLite | Local folder | One workstation or laptop, fully offline. |
+| Team | SQLite or PostgreSQL | S3-compatible or a mounted share, behind a reverse proxy | A lab or company on a private network. |
 | Public | PostgreSQL | S3-compatible, optionally behind a CDN | An open instance with anonymous reads enabled. |
 
-SQLite with local or S3-compatible blobs works today. PostgreSQL and the SMB backend are planned.
+Either database works with either kind of storage.
 
 Kipu makes no outbound network request unless the operator configures one (SSO, an S3 endpoint, webhooks). There is no telemetry and no update check by default.
 
@@ -33,15 +33,34 @@ The server reads one TOML file. The example is [deploy/kipu.example.toml](../dep
 | `data_dir` | Runtime state directory. The unlock token is written under it. |
 | `[server] listen` | Address to bind. Defaults to loopback, `127.0.0.1:8080`. |
 | `[server] base_url` | Public address that users and clients see. |
-| `[database] url` | Database location. `sqlite://` URLs are the default for a single node. |
+| `[database]` | `url` and, for PostgreSQL, `password`; see [Database](#database). Defaults to the SQLite file `{data_dir}/kipu.db`. |
 | `[gc]` | Garbage collection; see [Storage maintenance](#storage-maintenance). |
-| `[storage.<name>]` | A blob backend. `kind = "local"` needs `root`; for `kind = "s3"` see [S3-compatible storage](#s3-compatible-storage). `smb` is planned. When any backend is configured, one must be named `default`: new models use it unless told otherwise. |
+| `[storage.<name>]` | A blob backend. `kind = "local"` needs `root`; for `kind = "s3"` see [S3-compatible storage](#s3-compatible-storage). A network share is a `local` backend; see [Network shares](#network-shares). When any backend is configured, one must be named `default`: new models use it unless told otherwise. |
 
 Rules that apply to every key:
 
 - Store no secrets in the file. Credentials come from an environment variable (`env:NAME`) or a file (`file:/path`), never from the database.
 - A non-loopback listener needs TLS. Put a TLS terminator in front, or use the built-in rustls listener once it exists.
 - In a container the listener must be `0.0.0.0:8080`, so the published port can reach the process. The container reads its configuration from `/etc/kipu/kipu.toml`, which must be mounted because the image does not include one.
+
+### Database
+
+SQLite needs no setup: `url = "sqlite:///var/lib/kipu/kipu.db"`. Keep the file on a local disk, never on a network share, whose locks SQLite cannot rely on.
+
+For PostgreSQL, create an empty database and a user that owns it:
+
+```toml
+[database]
+url = "postgres://kipu@db.example.internal:5432/kipu?sslmode=verify-full"
+password = "env:KIPU_DB_PASSWORD"
+```
+
+- `password` is `env:NAME` or `file:/absolute/path`, read at startup. An address that holds a password is refused.
+- Set `sslmode=verify-full` unless the database is on the same machine. Without it, the connection falls back to an unencrypted one when the server offers no TLS.
+- PostgreSQL 18 is the version Kipu is tested with.
+- Run **one** Kipu server per database. A second one waits 30 seconds for the first to stop, then exits.
+
+To change from one database to the other, stop the server, run `kipu backup`, point `[database]` at the new, empty database, run `kipu restore` and start the server again. The files are not touched.
 
 ### S3-compatible storage
 
@@ -67,8 +86,22 @@ credentials = "env:KIPU_ARCHIVE_S3"
 - Each running upload to the bucket holds about one part in memory, so a larger `part_size_mib` costs memory. For blobs of more than 1,000 parts the later parts grow, so that very large files fit within 10,000 parts.
 - An upload is assembled in `data_dir` before it goes to the bucket, so `data_dir` needs room for the largest file being pushed.
 - Set a bucket lifecycle rule that aborts incomplete multipart uploads after a few days. Kipu aborts its own failed ones, but cannot do so if the process is killed.
-- A model's backend is chosen when it is created (in the browser, or with `kipu model create --storage archive`) and cannot be changed yet. Do not rename or remove a backend that models use: their files stop being served until it is back.
+- A model's backend is chosen when it is created (in the browser, or with `kipu model create --storage archive`) and can be changed later; see [Moving models](#moving-models). Do not rename or remove a backend that models use: their files stop being served until it is back.
 - Missing or malformed credentials stop the server at startup. A bucket that cannot be reached does not. Check it under **Administration**, **Storage** (`/admin/storage`), which shows whether each backend answers and how much it holds.
+
+### Network shares
+
+Mount the share with the operating system and use it as a local folder. Kipu is tested on SMB 3 (Samba); NFS is not tested.
+
+```toml
+[storage.nas]
+kind = "local"
+root = "/mnt/models/kipu"
+```
+
+- Only stored files belong on the share. Keep `data_dir` and the SQLite database on a local disk.
+- The user that runs Kipu must be able to create, rename and delete files there. With the systemd unit, add the folder to `ReadWritePaths=` and `RequiresMountsFor=`.
+- Kipu refuses to start when the database lists files on a local backend whose folder holds none, because the share is then probably not mounted. If the files are really lost, create the folder `blobs/blake3/00` under `root` to start anyway.
 
 ## First run
 
@@ -99,18 +132,29 @@ Run `kipu admin reset-password {handle}` on the server host. It needs filesystem
 
 ## Backups and restore
 
-Blobs are immutable and content-addressed, so ordinary storage replication copies them safely. The database needs a snapshot:
+A backup has two parts: the database, and the files of each storage backend.
 
-- `kipu backup` (planned) snapshots the database.
-- Restore needs the database snapshot and the blob backends together (`kipu restore`, planned).
+```sh
+kipu backup --output /backups/kipu.jsonl     # the database, while the server runs
+```
 
-Keep backups of the database and of each storage backend.
+- Run it on the server's host as the user that runs the server. It reads the same configuration file (`--config PATH` for another one). `--output -` writes to standard output, and `--force` replaces an existing file.
+- **Treat the file as a secret.** It holds password hashes, token hashes and two-factor secrets. It is created readable by its owner only.
+- Copy the files **after** the database backup. Files never change once stored, so any ordinary copy or storage replication is safe, and a copy made later holds every file the database knows. Garbage collection is the exception: with `[gc] automatic = true`, or if you confirm a run between the two copies, a file may be gone.
 
-## Upgrades (planned)
+To restore:
 
-- Migrations are forward-only and run at startup.
-- `kipu migrate-db --check` (planned) previews pending migrations without applying them.
-- Back up before any upgrade.
+1. Stop the server. Put the files of each backend in place.
+2. Point the configuration at an empty or missing database, and set `[gc] automatic = false`.
+3. Run `kipu restore /backups/kipu.jsonl`. It refuses a database that holds data, and a damaged or incomplete backup changes nothing. The backup must come from the same schema version; use the `kipu` version that wrote it, then upgrade.
+4. Start the server and run `kipu fsck`, which reports any file that is missing.
+
+Everybody has to sign in again after a restore. API tokens keep working.
+
+## Upgrades
+
+- Back up before any upgrade. Migrations are forward-only: to go back, restore the backup.
+- Migrations run when the new server starts. `kipu migrate-db --check` lists the pending ones without applying them, and exits with an error when there are any. `kipu migrate-db` applies them without starting the server.
 
 ## Health and observability (planned)
 
@@ -121,7 +165,7 @@ Keep backups of the database and of each storage backend.
 
 ## Storage maintenance
 
-Two jobs look after stored files. Instance administrators start them under **Administration**, **Maintenance** (`/admin/jobs`), where every run and its report is listed, or from the command line with a token that has the `models:admin` scope and is not limited to some namespaces. One job runs at a time, on the server; `kipu gc` and `kipu fsck` wait for it and print its report.
+Three jobs look after stored files: garbage collection, the integrity check and moves. Instance administrators start them under **Administration**, **Maintenance** (`/admin/jobs`), where every run and its report is listed, or from the command line with a token that has the `models:admin` scope and is not limited to some namespaces. One job runs at a time, on the server; `kipu gc`, `kipu fsck` and `kipu model move` wait for it and print its report.
 
 ### Garbage collection
 
@@ -145,6 +189,11 @@ Deleting a branch or a model, or giving up on an upload, leaves files and revisi
 
 To repair a damaged file, restore it from a copy of the backend. "Untracked" files are not damage: garbage collection removes them after the grace period.
 
-### Moving models (planned)
+### Moving models
 
-`kipu migrate` moves a repository between backends.
+`kipu model move ada/bert --to archive` moves a model to another configured backend. The model's **Settings** page offers the same to instance administrators.
+
+- The model stays readable and people can push to it during the move. If one file cannot be copied, the model stays where it was, and the next try skips the files that are already there.
+- An upload that is running at the moment of the switch is refused and has to be sent again; `kipu push` can simply be repeated.
+- The old copies are removed by garbage collection after the grace period, so a move needs room on both backends until then.
+- If the server stops during a move, start the move again.

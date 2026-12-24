@@ -5,14 +5,14 @@
 use std::time::Duration;
 
 use kipu_core::timestamp;
-use kipu_core::wire_jobs::{FsckReport, GcReport, JobInfo, JobReport, JobRequest};
+use kipu_core::wire_jobs::{FsckReport, GcReport, JobInfo, JobReport, JobRequest, MoveReport};
 use kipu_meta::{Job, JobKind, JobState, MetaError};
 use serde_json::json;
 
 use crate::session::plus_seconds;
 use crate::settings::audit;
 use crate::state::AppState;
-use crate::{fsck, gc};
+use crate::{fsck, gc, moves};
 
 /// Who starts the daily run.
 const SYSTEM: &str = "system";
@@ -26,6 +26,10 @@ const KIND_DETAIL: &str = "kind must be gc or fsck.";
 const GC_OPTIONS_DETAIL: &str = "storage and quick are options of fsck.";
 const FSCK_OPTIONS_DETAIL: &str = "confirm is an option of gc.";
 const STORAGE_DETAIL: &str = "storage names a backend that this server does not have.";
+const MOVE_REQUIRED_DETAIL: &str = "move needs model and to.";
+const MODEL_DETAIL: &str = "model must be namespace/name.";
+const MOVE_ONLY_DETAIL: &str = "model and to are options of move.";
+const MOVE_OPTIONS_DETAIL: &str = "move takes only model and to.";
 
 /// Why a job was not started.
 #[derive(Debug)]
@@ -67,6 +71,7 @@ pub(crate) async fn start(
         started_at: now,
         finished_at: None,
         report: None,
+        progress: None,
     };
     tokio::spawn(run_to_end(state.clone(), kind, info.clone()));
     Ok(info)
@@ -85,15 +90,35 @@ fn checked_kind(state: &AppState, request: &JobRequest) -> Result<JobKind, Start
             return Err(StartError::Invalid(STORAGE_DETAIL));
         }
     }
+    if kind == JobKind::Move {
+        checked_move(state, request)?;
+    }
     Ok(kind)
 }
 
-/// What is wrong when the request carries an option that only the other kind of job has.
+/// A move needs a model and a configured backend to move it to.
+fn checked_move(state: &AppState, request: &JobRequest) -> Result<(), StartError> {
+    let (Some(model), Some(to)) = (&request.model, &request.to) else {
+        return Err(StartError::Invalid(MOVE_REQUIRED_DETAIL));
+    };
+    if moves::split_model(model).is_none() {
+        return Err(StartError::Invalid(MODEL_DETAIL));
+    }
+    if state.blobs.get(to).is_none() {
+        return Err(StartError::Invalid(STORAGE_DETAIL));
+    }
+    Ok(())
+}
+
+/// What is wrong when the request carries an option that a different kind of job has.
 fn foreign_option(kind: JobKind, request: &JobRequest) -> Option<&'static str> {
     let scoped = request.quick || request.storage.is_some();
+    let moving = request.model.is_some() || request.to.is_some();
     match kind {
         JobKind::Gc if scoped => Some(GC_OPTIONS_DETAIL),
         JobKind::Fsck if request.confirm => Some(FSCK_OPTIONS_DETAIL),
+        JobKind::Move if request.confirm || scoped => Some(MOVE_OPTIONS_DETAIL),
+        JobKind::Gc | JobKind::Fsck if moving => Some(MOVE_ONLY_DETAIL),
         _ => None,
     }
 }
@@ -103,7 +128,8 @@ fn foreign_option(kind: JobKind, request: &JobRequest) -> Option<&'static str> {
 async fn run_to_end(state: AppState, kind: JobKind, info: JobInfo) {
     let worker = state.clone();
     let request = info.request.clone();
-    let outcome = tokio::spawn(async move { work(&worker, kind, &request).await }).await;
+    let id = info.id;
+    let outcome = tokio::spawn(async move { work(&worker, id, kind, &request).await }).await;
     let report = match outcome {
         Ok(Ok(report)) => report,
         Ok(Err(err)) => {
@@ -120,6 +146,7 @@ async fn run_to_end(state: AppState, kind: JobKind, info: JobInfo) {
 
 async fn work(
     state: &AppState,
+    id: u64,
     kind: JobKind,
     request: &JobRequest,
 ) -> Result<JobReport, MetaError> {
@@ -128,6 +155,7 @@ async fn work(
         JobKind::Fsck => fsck::check(state, request.storage.as_deref(), request.quick)
             .await
             .map(JobReport::Fsck),
+        JobKind::Move => moves::run(state, id, request).await.map(JobReport::Move),
     }
 }
 
@@ -176,6 +204,7 @@ fn end_state(report: &JobReport) -> JobState {
             .iter()
             .any(|s| s.error.is_some() || s.failed > 0),
         JobReport::Fsck(fsck) => fsck.storages.iter().any(|s| s.error.is_some()),
+        JobReport::Move(moved) => moved.error.is_some(),
     };
     if failed {
         JobState::Failed
@@ -185,11 +214,13 @@ fn end_state(report: &JobReport) -> JobState {
 }
 
 /// The audit event of a finished run: `gc.run` for one that removed something, `fsck.run` for a
-/// check that found damage. Every other run leaves no event.
+/// check that found damage, `model.move` for a model that was moved. Every other run leaves no
+/// event.
 fn audit_event(report: &JobReport) -> Option<(&'static str, String)> {
     match report {
         JobReport::Gc(gc) if removed_something(gc) => Some(("gc.run", gc_detail(gc))),
         JobReport::Fsck(fsck) if !fsck.is_clean() => Some(("fsck.run", fsck_detail(fsck))),
+        JobReport::Move(moved) if moved.error.is_none() => Some(("model.move", move_detail(moved))),
         _ => None,
     }
 }
@@ -202,6 +233,16 @@ fn gc_detail(report: &GcReport) -> String {
     let files: u64 = report.storages.iter().map(|s| s.removed.files).sum();
     let bytes: u64 = report.storages.iter().map(|s| s.removed.bytes).sum();
     json!({"revisions": report.revisions_removed, "files": files, "bytes": bytes}).to_string()
+}
+
+fn move_detail(moved: &MoveReport) -> String {
+    json!({
+        "from": moved.from,
+        "to": moved.to,
+        "files": moved.copied.files + moved.present.files,
+        "bytes": moved.copied.bytes + moved.present.bytes,
+    })
+    .to_string()
 }
 
 fn fsck_detail(report: &FsckReport) -> String {
@@ -231,6 +272,10 @@ pub(crate) fn info_of(job: &Job) -> JobInfo {
         finished_at: job.finished_at.clone(),
         report: job
             .result
+            .as_deref()
+            .and_then(|text| serde_json::from_str(text).ok()),
+        progress: job
+            .progress
             .as_deref()
             .and_then(|text| serde_json::from_str(text).ok()),
     }

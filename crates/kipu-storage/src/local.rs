@@ -39,6 +39,14 @@ impl LocalStore {
         Ok(Self { blobs, staging })
     }
 
+    /// Whether a store at `root` holds anything. Creates nothing, unlike [`LocalStore::new`], so an
+    /// unmounted disk can be told from a store in use.
+    #[must_use]
+    pub fn holds_blobs(root: &Path) -> bool {
+        std::fs::read_dir(root.join("blobs").join("blake3"))
+            .is_ok_and(|mut entries| entries.next().is_some())
+    }
+
     /// Remove staged files at least `older_than` old, returning how many were removed.
     pub async fn sweep_tmp(&self, older_than: Duration) -> Result<u64> {
         let now = SystemTime::now();
@@ -167,13 +175,22 @@ impl BlobStore for LocalStore {
     }
 }
 
-/// Create the staging file, stream `data` into it while hashing, and fsync it.
-async fn stream_to_file(path: &Path, mut data: ByteStream) -> Result<(u64, Digest)> {
+/// Create the staging file, stream `data` into it while hashing, and fsync it. The file is closed
+/// when this returns, also after a failure: a network share cannot delete a file that is open.
+async fn stream_to_file(path: &Path, data: ByteStream) -> Result<(u64, Digest)> {
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
         .await?;
+    let written = write_hashed(&mut file, data).await;
+    // Dropping an async file leaves the close to a background thread; this waits for it.
+    drop(file.into_std().await);
+    written
+}
+
+/// Write `data` to `file`, fsync it, and return the size and digest of what was written.
+async fn write_hashed(file: &mut File, mut data: ByteStream) -> Result<(u64, Digest)> {
     let mut hasher = blake3::Hasher::new();
     let mut size = 0u64;
     while let Some(chunk) = data.next().await {

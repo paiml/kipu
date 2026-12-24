@@ -5,7 +5,6 @@
 //! never taken from the card.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use kipu_core::card::{parse_card, parse_model_ref, CardMeta};
 use kipu_core::formats::{
@@ -85,35 +84,6 @@ pub(crate) async fn load(
         tensors: tensor_summary(state, repo, &entries).await,
         base_models,
     })
-}
-
-/// The metadata of the card at `revision`, without rendering it. A missing, oversized or broken
-/// card gives empty metadata. Answers come from the cache when the revision was read before.
-pub(crate) async fn card_meta(state: &AppState, repo: &Repo, revision: Digest) -> Arc<CardMeta> {
-    if let Some(known) = state.card_meta.get(&revision) {
-        return known;
-    }
-    // A store error is not remembered: the next request tries again.
-    let Ok(entries) = state.meta.list_entries(repo.id, revision).await else {
-        return Arc::new(CardMeta::default());
-    };
-    let Some(entry) = entries
-        .iter()
-        .find(|e| e.path == CARD_PATH && e.size <= MAX_CARD_BYTES)
-    else {
-        return remember(state, revision, CardMeta::default());
-    };
-    let Some(text) = read_text(state, repo, &entry.blake3).await else {
-        return Arc::new(CardMeta::default());
-    };
-    remember(state, revision, parse_card(&text).meta)
-}
-
-/// Keep `meta` as the answer for `revision` and hand it back.
-fn remember(state: &AppState, revision: Digest, meta: CardMeta) -> Arc<CardMeta> {
-    let meta = Arc::new(meta);
-    state.card_meta.put(revision, Arc::clone(&meta));
-    meta
 }
 
 /// The rendered card, and what became of it.

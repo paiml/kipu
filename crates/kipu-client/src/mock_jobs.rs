@@ -61,6 +61,7 @@ async fn start_job(
         started_at: NOW.to_owned(),
         finished_at: None,
         report: None,
+        progress: None,
     };
     runs.push(info.clone());
     (StatusCode::ACCEPTED, Json(info)).into_response()

@@ -6,40 +6,12 @@ use std::path::Path;
 use kipu_core::{Digest, EntityId};
 use sqlx::migrate::Migrator;
 
+use super::earlier_schemas::write_migrations_before;
 use crate::conformance::{new_account, new_repo, request, MAIN};
 use crate::MetadataStore;
 use crate::SqliteStore;
 
 const CREATED: &str = "2026-12-15T10:11:00Z";
-const EARLIER: [(&str, &str); 5] = [
-    (
-        "0001_init.sql",
-        include_str!("../../migrations/0001_init.sql"),
-    ),
-    (
-        "0002_instance_admin.sql",
-        include_str!("../../migrations/0002_instance_admin.sql"),
-    ),
-    (
-        "0003_upload_sessions.sql",
-        include_str!("../../migrations/0003_upload_sessions.sql"),
-    ),
-    (
-        "0004_organizations.sql",
-        include_str!("../../migrations/0004_organizations.sql"),
-    ),
-    (
-        "0005_blob_locations.sql",
-        include_str!("../../migrations/0005_blob_locations.sql"),
-    ),
-];
-
-/// Write the migrations that predate 0006 to `dir`, so the migrator can apply only them.
-fn write_earlier_migrations(dir: &Path) {
-    for (name, sql) in EARLIER {
-        std::fs::write(dir.join(name), sql).expect("write migration");
-    }
-}
 
 /// Insert a revision with plain statements, because 0006 does not exist yet when it is
 /// stored. The manifest is kept verbatim, whatever its bytes.
@@ -89,7 +61,7 @@ async fn parents_of(store: &SqliteStore, repo: EntityId, revision: Digest) -> Ve
 async fn store_before_0006(dir: &Path) -> (SqliteStore, EntityId, EntityId) {
     let earlier = dir.join("earlier");
     std::fs::create_dir(&earlier).expect("create migrations dir");
-    write_earlier_migrations(&earlier);
+    write_migrations_before(6, &earlier);
     let store = SqliteStore::open(dir.join("kipu.db"))
         .await
         .expect("open file database");

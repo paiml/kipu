@@ -40,6 +40,9 @@ pub(crate) async fn complete(
     }
 }
 
+/// Shown when a move to another backend ended the upload.
+const MOVED_DETAIL: &str = "The model moved to another storage backend. Upload the file again.";
+
 async fn finish(
     state: &AppState,
     upload: &Upload,
@@ -64,8 +67,15 @@ async fn finish(
     ensure_all_parts(state, upload, &dir).await?;
     let repo = repo_of(state, upload).await?;
     store_blob(state, &repo, upload, &dir).await?;
-    close_session(state, upload, &dir).await;
-    Ok(done)
+    if close_session(state, upload, &dir).await? {
+        Ok(done)
+    } else {
+        Err(api_problem(
+            state,
+            ProblemKind::UploadIncomplete,
+            MOVED_DETAIL,
+        ))
+    }
 }
 
 /// The repository that the upload belongs to. Its backend decides where the bytes go.
@@ -241,16 +251,32 @@ async fn record_blob(state: &AppState, repo: &Repo, upload: &Upload) -> Result<(
         })
 }
 
-async fn close_session(state: &AppState, upload: &Upload, dir: &std::path::Path) {
+/// End the session as completed. False when it was aborted in the meantime, which a move of the
+/// model to another backend does; a second request that completed it first is no failure.
+async fn close_session(
+    state: &AppState,
+    upload: &Upload,
+    dir: &std::path::Path,
+) -> Result<bool, Response> {
     let id = upload.spec.id;
-    if let Err(err) = state
+    let failed = |err| {
+        tracing::error!(error = %err, "closing an upload session failed");
+        Refusal::internal().into_api(state)
+    };
+    let closed = state
         .meta
         .set_upload_state(id, UploadState::Completed)
         .await
-    {
-        tracing::error!(error = %err, "closing an upload session failed");
-    }
+        .map_err(failed)?;
+    let completed = closed
+        || state
+            .meta
+            .get_upload(id)
+            .await
+            .map_err(failed)?
+            .is_some_and(|now| now.state == UploadState::Completed);
     staging::remove_session(dir).await;
+    Ok(completed)
 }
 
 async fn abort_session(state: &AppState, upload: &Upload, dir: &std::path::Path) {

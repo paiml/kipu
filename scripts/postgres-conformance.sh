@@ -4,8 +4,10 @@
 # Run the tests that need PostgreSQL against a real server in a throwaway container.
 #
 # The script starts docker.io/library/postgres with a random password on a free local port, runs
-# the ignored `live_tests` of kipu-meta, and removes its own container on exit, whatever happened.
-# It touches no other container.
+# the ignored `live_tests` of kipu-meta and the ignored `postgres_tests` of kipu-api (the whole
+# server router on PostgreSQL), and removes its own container on exit, whatever happened.
+# It touches no other container. The kipu-api tests each use a database named kipu_api_<scenario>;
+# the script creates those databases before the tests run.
 #
 # Needs docker or podman (KIPU_CONTAINER_RUNTIME picks one), python3 and cargo.
 #
@@ -53,6 +55,15 @@ if [ "$ready" -ne 1 ]; then
     exit 1
 fi
 
+# One database per kipu-api scenario. Keep this list in step with postgres_tests.rs.
+scenarios="setup push_pull orgs access gc move audit concurrent second"
+for scenario in $scenarios; do
+    "$runtime" exec "$container" psql -U postgres -v ON_ERROR_STOP=1 -q \
+        -c "CREATE DATABASE kipu_api_${scenario}" >/dev/null
+done
+
 cd "$(dirname "$0")/.."
-KIPU_TEST_POSTGRES_URL="postgres://postgres:${password}@127.0.0.1:${port}" \
-    cargo test -p kipu-meta live_tests -- --ignored
+export KIPU_TEST_POSTGRES_URL="postgres://postgres:${password}@127.0.0.1:${port}"
+cargo test -p kipu-meta live_tests -- --ignored
+# Four at a time keeps the connections of the parallel tests inside the server's limit.
+cargo test -p kipu-api postgres_tests -- --ignored --test-threads=4

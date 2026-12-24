@@ -23,11 +23,11 @@ const FINISH_JOB: &str =
 const INTERRUPT_JOBS: &str =
     "UPDATE jobs SET state = 'interrupted', finished_at = $1, result = NULL WHERE state = 'running'";
 const GET_JOB: &str = "SELECT id, kind, state, options, started_by, started_at, finished_at, \
-     result FROM jobs WHERE id = $1";
+     result, progress FROM jobs WHERE id = $1";
 const LIST_JOBS: &str = "SELECT id, kind, state, options, started_by, started_at, finished_at, \
-     result FROM jobs ORDER BY id DESC LIMIT $1";
+     result, progress FROM jobs ORDER BY id DESC LIMIT $1";
 const LATEST_JOB: &str = "SELECT id, kind, state, options, started_by, started_at, finished_at, \
-     result FROM jobs WHERE kind = $1 ORDER BY id DESC LIMIT 1";
+     result, progress FROM jobs WHERE kind = $1 ORDER BY id DESC LIMIT 1";
 
 /// Record a new run as running and return its number. `None` when another run is running: only
 /// the violation of the running index gives `None`, every other database error is returned.
@@ -132,5 +132,6 @@ fn job_from_row(row: &DbRow) -> Result<Job> {
         started_at: row.try_get("started_at")?,
         finished_at: row.try_get("finished_at")?,
         result: row.try_get("result")?,
+        progress: row.try_get("progress")?,
     })
 }

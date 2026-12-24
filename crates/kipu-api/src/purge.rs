@@ -225,23 +225,36 @@ async fn describe(
 }
 
 /// Take the lock of the blob on every backend that holds it. The backends are locked by name, so
-/// two purges of the same blob cannot wait for each other.
+/// two purges of the same blob cannot wait for each other. A copy to another backend can finish
+/// while this waits, so the backends are read again until the locks cover all of them.
 async fn lock_everywhere(
     state: &AppState,
     digest: Digest,
 ) -> Result<Vec<(String, BlobLock)>, Response> {
+    let mut backends = holders_of(state, digest).await?;
+    loop {
+        let mut locked = Vec::with_capacity(backends.len());
+        for name in &backends {
+            let lock = state.blob_locks.lock(name, digest).await;
+            locked.push((name.clone(), lock));
+        }
+        let now = holders_of(state, digest).await?;
+        if now.iter().all(|name| backends.contains(name)) {
+            return Ok(locked);
+        }
+        backends = now;
+    }
+}
+
+/// The backends that hold the blob, ordered by name.
+async fn holders_of(state: &AppState, digest: Digest) -> Result<Vec<String>, Response> {
     let mut backends = state
         .meta
         .blob_backends(digest)
         .await
         .map_err(|err| store_failed(state, "listing blob locations", &err))?;
     backends.sort_unstable();
-    let mut locked = Vec::with_capacity(backends.len());
-    for name in backends {
-        let lock = state.blob_locks.lock(&name, digest).await;
-        locked.push((name, lock));
-    }
-    Ok(locked)
+    Ok(backends)
 }
 
 /// Delete the bytes from every locked backend. A backend that the configuration does not
@@ -286,5 +299,6 @@ async fn remove(
         let detail = json!({"blake3": target.digest.to_string(), "reason": reason});
         record_audit(state, principal, "blob.purge", repo, detail).await;
     }
+    crate::model_index::refresh_for_blob(state, target.digest).await;
     Ok(())
 }

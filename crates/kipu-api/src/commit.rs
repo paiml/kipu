@@ -200,6 +200,7 @@ async fn publish(
     match state.meta.commit_revision(request).await {
         Ok(previous) => {
             audit_push(state, repo, principal, prepared).await;
+            crate::model_index::after_commit(state, repo, &prepared.ref_name).await;
             Ok(result_of(prepared, previous))
         }
         Err(MetaError::RefMoved { current }) => moved(prepared, current),

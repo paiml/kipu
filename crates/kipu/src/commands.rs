@@ -2,14 +2,18 @@
 //! Command bodies. Each one loads the configuration and calls into `kipu-api`. The remote
 //! commands build a `kipu-client` connection, make one call and print the result.
 
+use std::future::Future;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use kipu_api::config::Config;
 use kipu_api::operator::issue_token;
 use kipu_api::setup::bootstrap_admin;
-use kipu_api::state::open_sqlite;
-use kipu_client::{default_cache_dir, Client, ClientConfig, ClientError, PullOptions, PushOptions};
+use kipu_api::state::open_store;
+use kipu_client::{
+    default_cache_dir, Client, ClientConfig, ClientError, ModelSearch, PullOptions, PushOptions,
+};
+use kipu_core::wire::{ModelList, ModelSummary};
 
 use crate::cli::{
     GlobalArgs, LogArgs, LsArgs, ModelCommand, PullArgs, PushArgs, RemoteCommand, SmokeArgs,
@@ -37,8 +41,8 @@ pub(crate) async fn bootstrap(
     password_file: &Path,
 ) -> Result<()> {
     let config = Config::load(config_path).context("loading configuration")?;
-    let store = open_sqlite(&config).await?;
-    bootstrap_admin(&store, &config, handle, password_file).await?;
+    let store = open_store(&config).await?;
+    bootstrap_admin(store.as_ref(), &config, handle, password_file).await?;
     println!("Created administrator {handle}. Setup is complete.");
     Ok(())
 }
@@ -52,8 +56,8 @@ pub(crate) async fn admin_token(
     days: u32,
 ) -> Result<()> {
     let config = Config::load(config_path).context("loading configuration")?;
-    let store = open_sqlite(&config).await?;
-    let secret = issue_token(&store, handle, name, scopes, days)
+    let store = open_store(&config).await?;
+    let secret = issue_token(store.as_ref(), handle, name, scopes, days)
         .await
         .map_err(|err| anyhow!("cannot issue the token: {err}"))?;
     println!("{secret}");
@@ -88,6 +92,9 @@ pub(crate) async fn remote(global: &GlobalArgs, command: RemoteCommand) -> Resul
             lifecycle::model(&client, command).await
         }
         RemoteCommand::Model(ModelCommand::Access(command)) => orgs::access(&client, command).await,
+        RemoteCommand::Model(ModelCommand::Move(args)) => {
+            crate::commands_jobs::move_model(&client, args).await
+        }
         RemoteCommand::Org(command) => orgs::org(&client, command).await,
         RemoteCommand::Team(command) => orgs::team(&client, command).await,
         RemoteCommand::Tag(command) => lifecycle::tag(&client, command).await,
@@ -188,31 +195,101 @@ async fn pull(client: &Client, args: PullArgs) -> Result<()> {
 }
 
 async fn ls(client: &Client, args: LsArgs) -> Result<()> {
-    match args.target {
-        None => list_models(client).await,
-        Some(target) => list_files(client, &target).await,
+    match &args.target {
+        None => list_models(client, &Listing::from_args(&args)).await,
+        Some(target) => list_files(client, target).await,
     }
 }
 
-/// Print every model, following the cursor until the last page.
-async fn list_models(client: &Client) -> Result<()> {
-    let mut cursor: Option<String> = None;
-    loop {
-        let page = client
-            .list_models(cursor.as_deref(), PAGE_SIZE)
-            .await
-            .map_err(remote_error)?;
-        for model in &page.models {
-            println!(
-                "{}",
-                output::model_line(&model.namespace, &model.name, &model.visibility)
-            );
-        }
-        match page.next_cursor {
-            Some(next) => cursor = Some(next),
-            None => return Ok(()),
+/// What `kipu ls` asks the server for, how many models to show, and whether the table gains the
+/// date and size columns.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Listing {
+    /// Filters and order sent with each page.
+    pub(crate) search: ModelSearch,
+    /// Most models to show over all pages. `None` shows every model.
+    pub(crate) limit: Option<u32>,
+    /// Whether rows carry the update time and size the server sent.
+    pub(crate) detailed: bool,
+}
+
+impl Listing {
+    /// The listing that the options of `ls` describe. A filter or a sort makes the table detailed.
+    pub(crate) fn from_args(args: &LsArgs) -> Self {
+        let filtered = args.search.is_some()
+            || args.task.is_some()
+            || args.library.is_some()
+            || args.license.is_some()
+            || args.owner.is_some();
+        Self {
+            search: ModelSearch {
+                text: args.search.clone(),
+                category: args.task.clone(),
+                library: args.library.clone(),
+                license: args.license.clone(),
+                namespace: args.owner.clone(),
+                sort: args.sort.map(|sort| sort.keyword().to_owned()),
+            },
+            limit: args.limit,
+            detailed: filtered || args.sort.is_some(),
         }
     }
+}
+
+/// Print the models of a listing, one page at a time.
+async fn list_models(client: &Client, listing: &Listing) -> Result<()> {
+    let fetch = |cursor: Option<String>, count: u32| async move {
+        client
+            .search_models(&listing.search, cursor.as_deref(), count)
+            .await
+    };
+    let show = |model: &ModelSummary| println!("{}", model_row(model, listing.detailed));
+    walk_models(listing.limit, PAGE_SIZE, fetch, show).await
+}
+
+/// Walk the pages of a model listing and hand each shown model to `show`. The walk ends at the
+/// last page, or once `limit` models were shown: the last page asks for only the rows still
+/// wanted.
+pub(crate) async fn walk_models<F, Fut, S>(
+    limit: Option<u32>,
+    page_size: u32,
+    mut fetch: F,
+    mut show: S,
+) -> Result<()>
+where
+    F: FnMut(Option<String>, u32) -> Fut,
+    Fut: Future<Output = std::result::Result<ModelList, ClientError>>,
+    S: FnMut(&ModelSummary),
+{
+    let mut cursor: Option<String> = None;
+    let mut remaining = limit;
+    loop {
+        let wanted = remaining.map_or(page_size, |left| left.min(page_size));
+        let page = fetch(cursor.take(), wanted).await.map_err(remote_error)?;
+        let room = remaining.map_or(usize::MAX, |left| left as usize);
+        page.models.iter().take(room).for_each(&mut show);
+        let shown = u32::try_from(page.models.len()).unwrap_or(u32::MAX);
+        remaining = remaining.map(|left| left.saturating_sub(shown));
+        match page.next_cursor {
+            Some(next) if remaining != Some(0) => cursor = Some(next),
+            _ => return Ok(()),
+        }
+    }
+}
+
+/// One row of the model table. A detailed row adds the update time and the size when the server
+/// sent them.
+pub(crate) fn model_row(model: &ModelSummary, detailed: bool) -> String {
+    let mut parts = vec![output::model_line(
+        &model.namespace,
+        &model.name,
+        &model.visibility,
+    )];
+    if detailed {
+        parts.extend(model.updated_at.clone());
+        parts.extend(model.bytes.map(output::human_bytes));
+    }
+    parts.join("  ")
 }
 
 async fn list_files(client: &Client, target: &Target) -> Result<()> {

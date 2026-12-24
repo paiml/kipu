@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use kipu_core::{Digest, EntityId, IdKind, Visibility};
 
-use super::store::*;
+use super::sql::store::*;
 use super::SqliteStore;
 use crate::conformance::run_conformance;
 use crate::*;

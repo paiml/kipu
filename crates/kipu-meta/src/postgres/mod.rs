@@ -8,36 +8,18 @@
 //! queue, as they do on SQLite, and a check at the start of a transaction still holds at its end.
 //! Reads never wait for it.
 
-#[path = "../sql/admin.rs"]
-mod admin;
-#[path = "../sql/gc.rs"]
-mod gc;
-#[path = "../sql/jobs.rs"]
-mod jobs;
-#[path = "../sql/lifecycle.rs"]
-mod lifecycle;
-#[path = "../sql/locations.rs"]
-mod locations;
-#[path = "../sql/maintenance.rs"]
-mod maintenance;
-#[path = "../sql/orgs.rs"]
-mod orgs;
-#[path = "../sql/store.rs"]
-mod store;
-#[path = "../sql/teams.rs"]
-mod teams;
-#[path = "../sql/transfer.rs"]
-mod transfer;
+#[path = "../sql/mod.rs"]
+mod sql;
 
 #[cfg(test)]
 mod live_tests;
 
+use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 
 use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgArguments, PgConnectOptions, PgPool, PgPoolOptions, PgRow};
-use sqlx::query::Query;
 use sqlx::{ConnectOptions, PgConnection, Postgres, Transaction};
 use tokio::sync::Mutex;
 
@@ -56,16 +38,21 @@ const POOL_SIZE: u32 = 16;
 const WRITE_LOCK: i64 = 0x6b69_7075_0001;
 /// Advisory lock that a running server holds on its own connection.
 const SERVER_LOCK: i64 = 0x6b69_7075_0002;
-/// Unfolds the JSON array of digests bound as $3 into rows.
-const UNTRACKED: &str = "SELECT jsonb_array_elements_text(CAST($3 AS JSONB))";
 
 /// PostgreSQL-backed metadata store.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PgStore {
     pub(crate) pool: PgPool,
     options: PgConnectOptions,
     /// The connection that holds the server lock, once claimed.
     server: Arc<Mutex<Option<PgConnection>>>,
+}
+
+impl fmt::Debug for PgStore {
+    /// The connection options hold the password, so they are left out.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgStore").finish_non_exhaustive()
+    }
 }
 
 impl PgStore {
@@ -110,6 +97,31 @@ impl PgStore {
     }
 }
 
+/// A `SELECT` that unfolds the JSON array of strings bound as `$placeholder` into rows.
+fn json_rows(placeholder: usize) -> String {
+    format!("SELECT jsonb_array_elements_text(CAST(${placeholder} AS JSONB))")
+}
+
+/// The condition that the index row `s` holds the words that [`word_query`] was given, bound as
+/// `$placeholder`.
+fn words_match(placeholder: usize) -> String {
+    format!("s.words @@ to_tsquery('simple', ${placeholder})")
+}
+
+/// The condition that `haystack` contains the text bound as `$placeholder`, ignoring case.
+fn text_contains(haystack: &str, placeholder: usize) -> String {
+    format!("strpos(lower({haystack}), lower(${placeholder})) > 0")
+}
+
+/// The search for index text in which every one of `words` begins a word, such as
+/// `'bert':* & 'base':*`. The words are letters and digits only.
+fn word_query(words: impl Iterator<Item = String>) -> String {
+    words
+        .map(|word| format!("'{word}':*"))
+        .collect::<Vec<_>>()
+        .join(" & ")
+}
+
 /// Begin a transaction that holds the write lock from its first statement.
 async fn begin_write(pool: &Pool) -> std::result::Result<Transaction<'static, Db>, sqlx::Error> {
     let mut tx = pool.begin().await?;
@@ -120,13 +132,15 @@ async fn begin_write(pool: &Pool) -> std::result::Result<Transaction<'static, Db
     Ok(tx)
 }
 
-/// Run one statement in a write transaction and return how many rows it changed.
-async fn write_one(
-    pool: &Pool,
-    statement: Query<'_, Db, DbArguments>,
-) -> std::result::Result<u64, sqlx::Error> {
-    let mut tx = begin_write(pool).await?;
-    let done = statement.execute(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(done.rows_affected())
+/// Counts the migrations table, which is absent until the first migration runs.
+const MIGRATIONS_TABLE_COUNT: &str =
+    "SELECT CAST(CASE WHEN to_regclass('_sqlx_migrations') IS NULL THEN 0 ELSE 1 END AS BIGINT)";
+/// Statements that run after restored rows are written. The identity counter of `audit_events`
+/// moves past the highest restored id, so that the next event gets a free id.
+const RESTORE_FIXUPS: &[&str] = &["SELECT setval(pg_get_serial_sequence('audit_events', 'id'), COALESCE(MAX(id), 0) + 1, false) FROM audit_events"];
+
+/// Begin a read-only transaction that sees one snapshot until it ends.
+async fn begin_snapshot(pool: &Pool) -> std::result::Result<Transaction<'static, Db>, sqlx::Error> {
+    pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .await
 }

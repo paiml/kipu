@@ -1,65 +1,43 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The data behind the Models view: the models a caller may see with what their cards say,
-//! the filters of the sidebar, and the counts beside each choice.
+//! The data behind the Models view and the landing page: the query and the order of the list, the
+//! pages of models the caller may see, and the counts beside each sidebar choice. Everything comes
+//! from the store's list of models, so no card or revision is read per model.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
-
-use kipu_core::card::CardMeta;
-use kipu_meta::Repo;
+use kipu_core::{urls, Visibility};
+use kipu_meta::{
+    FoundHead, FoundModel, MetaError, ModelCounts, ModelFilter, ModelSort, ModelStart, Repo,
+};
 use kipu_web::catalog::{encode_query, FacetGroup, FacetItem};
 use kipu_web::dates::human_date;
 use kipu_web::models::human_size;
 use serde::Deserialize;
 
+use crate::audience::audience_of;
 use crate::auth::Auth;
-use crate::card_data::card_meta;
-use crate::models::{default_head, visible_repos_matching};
+use crate::models::{can_see, default_head};
 use crate::state::AppState;
 
-/// Most models the Models view reads in one request.
-const CATALOG_LIMIT: usize = 500;
+/// Models shown on one page of the Models view.
+pub(crate) const PAGE_SIZE: u32 = 30;
+/// Most values of each kind the store counts for the sidebar.
+const COUNT_LIMIT: u32 = 500;
 /// Longest search or filter text kept, in characters.
 const MAX_TEXT_CHARS: usize = 100;
-/// Most choices shown in a sidebar group.
+/// Most choices shown in a sidebar group, not counting a chosen one.
 const MAX_CHOICES: usize = 12;
+/// Models read per store call while a namespace is listed.
+const NAMESPACE_BATCH: u32 = 200;
 
-/// One model as the Models view knows it.
-pub(crate) struct Entry {
-    pub(crate) repo: Repo,
-    /// Creation time of the head revision; `None` when nothing was pushed.
-    pub(crate) updated: Option<String>,
-    /// `Updated 16 Dec 2026 · 5 files · 2.8 MB`, or a note that nothing was pushed yet.
-    pub(crate) summary: String,
-    /// Metadata of the head card, read for the entries that need it.
-    pub(crate) meta: Option<Arc<CardMeta>>,
-}
+/// One sidebar group with owned labels: (title, parameter, choices as (value, count)).
+pub(crate) type Counted = (&'static str, &'static str, Vec<(String, usize)>);
 
-impl Entry {
-    /// Categories of the model: its pipeline task first, then its tags, lower-cased, once each.
-    pub(crate) fn categories(&self) -> Vec<String> {
-        let Some(meta) = &self.meta else {
-            return Vec::new();
-        };
-        let mut found: Vec<String> = Vec::new();
-        for value in meta.pipeline_tag.iter().chain(&meta.tags) {
-            let value = value.trim().to_lowercase();
-            if !value.is_empty() && !found.contains(&value) {
-                found.push(value);
-            }
-        }
-        found
-    }
-
-    fn library(&self) -> Option<String> {
-        let name = self.meta.as_ref()?.library_name.as_deref()?;
-        Some(name.trim().to_lowercase()).filter(|name| !name.is_empty())
-    }
-
-    fn license(&self) -> Option<String> {
-        let name = self.meta.as_ref()?.license.as_deref()?;
-        Some(name.trim().to_lowercase()).filter(|name| !name.is_empty())
-    }
+/// The query string of the Models view: the search text, the filters, the order and the page.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
+pub(crate) struct ViewQuery {
+    #[serde(flatten)]
+    pub(crate) filters: Filters,
+    pub(crate) sort: Option<String>,
+    pub(crate) page: Option<String>,
 }
 
 /// The search text and the filters of the Models view, as the query string carries them.
@@ -135,15 +113,121 @@ impl Filters {
         *slot = (!on).then(|| value.to_owned());
         next
     }
+}
 
-    /// The address of the Models view with these filters.
+/// The order of the Models view.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Sort {
+    /// Newest head revision first. The default.
+    #[default]
+    Updated,
+    /// By namespace, then name.
+    Name,
+    /// Largest head revision first.
+    Size,
+}
+
+impl Sort {
+    /// The order a `sort` parameter asks for. An unknown value is the default: the page is HTML,
+    /// so a bad link shows the default list instead of an error.
+    pub(crate) fn parse(text: Option<&str>) -> Self {
+        match text {
+            Some("name") => Self::Name,
+            Some("size") => Self::Size,
+            _ => Self::Updated,
+        }
+    }
+
+    /// The keyword that names the order in the address and in the select.
+    pub(crate) fn keyword(self) -> &'static str {
+        match self {
+            Self::Updated => "updated",
+            Self::Name => "name",
+            Self::Size => "size",
+        }
+    }
+
+    fn store(self) -> ModelSort {
+        match self {
+            Self::Updated => ModelSort::Updated,
+            Self::Name => ModelSort::Name,
+            Self::Size => ModelSort::Size,
+        }
+    }
+}
+
+/// The state of the Models view: its filters, its order and the page asked for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Listing {
+    pub(crate) filters: Filters,
+    pub(crate) sort: Sort,
+    /// The page asked for, from 1.
+    pub(crate) page: u32,
+}
+
+impl Default for Listing {
+    fn default() -> Self {
+        Self::with_filters(Filters::default())
+    }
+}
+
+/// A page number that is not a whole number from 1 is the first page.
+fn parse_page(text: Option<&str>) -> u32 {
+    text.and_then(|text| text.trim().parse::<u32>().ok())
+        .filter(|page| *page >= 1)
+        .unwrap_or(1)
+}
+
+impl Listing {
+    /// The listing a query asks for, with its filters cleaned.
+    pub(crate) fn from_query(query: ViewQuery) -> Self {
+        Self {
+            filters: query.filters.cleaned(),
+            sort: Sort::parse(query.sort.as_deref()),
+            page: parse_page(query.page.as_deref()),
+        }
+    }
+
+    /// The first page of `filters` in the default order.
+    pub(crate) fn with_filters(filters: Filters) -> Self {
+        Self {
+            filters,
+            sort: Sort::default(),
+            page: 1,
+        }
+    }
+
+    /// The same listing on page `page`.
+    pub(crate) fn on_page(&self, page: u32) -> Self {
+        Self {
+            page,
+            ..self.clone()
+        }
+    }
+
+    /// The listing with `param` set to `value`, or turned off, back on the first page.
+    fn toggled(&self, param: &str, value: &str) -> Self {
+        Self {
+            filters: self.filters.toggled(param, value),
+            sort: self.sort,
+            page: 1,
+        }
+    }
+
+    /// The address of this listing. Values that are the default are left out.
     pub(crate) fn href(&self) -> String {
         let mut pairs: Vec<String> = Vec::new();
-        if let Some(q) = &self.q {
+        if let Some(q) = &self.filters.q {
             pairs.push(format!("q={}", encode_query(q)));
         }
-        for (param, value) in self.active() {
+        for (param, value) in self.filters.active() {
             pairs.push(format!("{param}={}", encode_query(value)));
+        }
+        if self.sort != Sort::Updated {
+            pairs.push(format!("sort={}", self.sort.keyword()));
+        }
+        if self.page > 1 {
+            pairs.push(format!("page={}", self.page));
         }
         if pairs.is_empty() {
             "/models".to_owned()
@@ -152,158 +236,211 @@ impl Filters {
         }
     }
 
-    /// Whether `entry` passes every filter that is on.
-    pub(crate) fn matches(&self, entry: &Entry) -> bool {
-        let owner = self
-            .owner
-            .as_deref()
-            .is_none_or(|o| o == entry.repo.namespace);
-        let category = self
-            .category
-            .as_ref()
-            .is_none_or(|c| entry.categories().contains(c));
-        let library = self.library.is_none() || self.library == entry.library();
-        let license = self.license.is_none() || self.license == entry.license();
-        owner && category && library && license
+    /// The store filter of this listing.
+    fn model_filter(&self) -> ModelFilter {
+        ModelFilter {
+            text: self.filters.query().to_owned(),
+            category: self.filters.category.clone(),
+            library: self.filters.library.clone(),
+            license: self.filters.license.clone(),
+            owner: self.filters.owner.clone(),
+        }
+    }
+
+    /// How many models come before this page.
+    fn offset(&self) -> u64 {
+        u64::from(self.page.saturating_sub(1)) * u64::from(PAGE_SIZE)
     }
 }
 
-/// Every model the caller may see whose name contains `needle`, with its head revision's date
-/// and summary, newest first. Models with nothing pushed come last, by name.
-/// `None` when the store could not list the repositories: that is an error to show, not an
-/// empty instance.
-pub(crate) async fn load_entries(
+/// One page of models, with where it sits in the list.
+#[derive(Debug, Default)]
+pub(crate) struct Found {
+    pub(crate) models: Vec<FoundModel>,
+    /// How many models match on all pages.
+    pub(crate) total: u64,
+    /// The page shown: the one asked for, or the last one when that is past the end.
+    pub(crate) page: u32,
+    /// How many pages there are; at least one.
+    pub(crate) pages: u32,
+}
+
+/// The number of pages that `total` models make, at least one.
+pub(crate) fn pages_of(total: u64) -> u32 {
+    let pages = total.div_ceil(u64::from(PAGE_SIZE)).max(1);
+    u32::try_from(pages).unwrap_or(u32::MAX)
+}
+
+/// The page of `listing` that the caller may see. A page past the end is the last page.
+pub(crate) async fn find_page(
     state: &AppState,
     auth: &Auth,
-    needle: &str,
-) -> Option<Vec<Entry>> {
-    let repos = visible_repos_matching(state, auth, None, CATALOG_LIMIT, needle)
-        .await
-        .ok()?;
-    let mut entries = entries_of(state, repos).await;
-    sort_newest_first(&mut entries);
-    Some(entries)
-}
-
-/// The entries of `repos`, in the order given.
-pub(crate) async fn entries_of(state: &AppState, repos: Vec<Repo>) -> Vec<Entry> {
-    let mut entries = Vec::with_capacity(repos.len());
-    for repo in repos {
-        let (updated, summary) = head_summary(state, &repo).await;
-        entries.push(Entry {
-            repo,
-            updated,
-            summary,
-            meta: None,
+    listing: &Listing,
+) -> Result<Found, MetaError> {
+    let Some(audience) = audience_of(auth) else {
+        return Ok(Found {
+            page: 1,
+            pages: 1,
+            ..Found::default()
+        });
+    };
+    let filter = listing.model_filter();
+    let sort = listing.sort.store();
+    let first = state
+        .meta
+        .find_models(
+            &audience,
+            &filter,
+            sort,
+            ModelStart::Skip(listing.offset()),
+            PAGE_SIZE,
+        )
+        .await?;
+    let pages = pages_of(first.total);
+    if listing.page > pages {
+        let last = listing.on_page(pages);
+        let found = state
+            .meta
+            .find_models(
+                &audience,
+                &filter,
+                sort,
+                ModelStart::Skip(last.offset()),
+                PAGE_SIZE,
+            )
+            .await?;
+        return Ok(Found {
+            models: found.models,
+            total: found.total,
+            page: pages,
+            pages,
         });
     }
-    entries
+    Ok(Found {
+        models: first.models,
+        total: first.total,
+        page: listing.page,
+        pages,
+    })
 }
 
-/// Newest head revision first; models with nothing pushed come last, by name.
-fn sort_newest_first(entries: &mut [Entry]) {
-    entries.sort_by(|a, b| {
-        b.updated
-            .cmp(&a.updated)
-            .then_with(|| (&a.repo.namespace, &a.repo.name).cmp(&(&b.repo.namespace, &b.repo.name)))
-    });
+/// The newest `limit` models the caller may see, for the landing page.
+pub(crate) async fn newest(
+    state: &AppState,
+    auth: &Auth,
+    limit: u32,
+) -> Result<Vec<FoundModel>, MetaError> {
+    let Some(audience) = audience_of(auth) else {
+        return Ok(Vec::new());
+    };
+    let page = state
+        .meta
+        .find_models(
+            &audience,
+            &ModelFilter::default(),
+            ModelSort::Updated,
+            ModelStart::Skip(0),
+            limit,
+        )
+        .await?;
+    Ok(page.models)
 }
 
-/// Read the card metadata of each entry that has a head revision.
-pub(crate) async fn read_meta(state: &AppState, entries: &mut [Entry]) {
-    for entry in entries {
-        if let Some(head) = default_head(state, &entry.repo).await {
-            entry.meta = Some(card_meta(state, &entry.repo, head).await);
+/// Every model of `namespace` the caller may see, in name order.
+pub(crate) async fn namespace_models(
+    state: &AppState,
+    auth: &Auth,
+    namespace: &str,
+) -> Result<Vec<FoundModel>, MetaError> {
+    let Some(audience) = audience_of(auth) else {
+        return Ok(Vec::new());
+    };
+    let filter = ModelFilter {
+        owner: Some(namespace.to_ascii_lowercase()),
+        ..ModelFilter::default()
+    };
+    let mut all: Vec<FoundModel> = Vec::new();
+    loop {
+        let start = match all.last() {
+            None => ModelStart::Skip(0),
+            Some(last) => ModelStart::After(last.repo.namespace.clone(), last.repo.name.clone()),
+        };
+        let page = state
+            .meta
+            .find_models(&audience, &filter, ModelSort::Name, start, NAMESPACE_BATCH)
+            .await?;
+        let read = page.models.len();
+        all.extend(page.models);
+        if read < NAMESPACE_BATCH as usize {
+            return Ok(all);
         }
     }
 }
 
-/// When the head revision was made, and the one-line summary of the model.
-async fn head_summary(state: &AppState, repo: &Repo) -> (Option<String>, String) {
-    let Some(head) = default_head(state, repo).await else {
-        return (None, "Nothing pushed yet".to_owned());
+/// The sidebar groups for the models that match `listing`: how many carry each value.
+pub(crate) async fn counts_for(
+    state: &AppState,
+    auth: &Auth,
+    listing: &Listing,
+) -> Result<Vec<Counted>, MetaError> {
+    let Some(audience) = audience_of(auth) else {
+        return Ok(counts_of(ModelCounts::default(), &listing.filters));
     };
-    let meta = state.meta.as_ref();
-    let created = meta
-        .get_revision(repo.id, head)
-        .await
-        .ok()
-        .flatten()
-        .map(|record| record.created_at);
-    let (files, size) = meta.revision_totals(repo.id, head).await.unwrap_or((0, 0));
-    let noun = if files == 1 { "file" } else { "files" };
-    let counts = format!("{files} {noun} · {}", human_size(size));
-    let summary = match &created {
-        Some(at) => format!("Updated {} · {counts}", human_date(at)),
-        None => counts,
-    };
-    (created, summary)
+    let counts = state
+        .meta
+        .count_models(&audience, &listing.model_filter(), COUNT_LIMIT)
+        .await?;
+    Ok(counts_of(counts, &listing.filters))
 }
 
-/// One sidebar group with owned labels: (title, parameter, choices as (value, count)).
-type Counted = (&'static str, &'static str, Vec<(String, usize)>);
-
-/// The choices of each sidebar group over `entries`, most common first. A choice that is on is
-/// kept even when it is not among the most common, so it can always be turned off.
-pub(crate) fn counts_of(entries: &[Entry], filters: &Filters) -> Vec<Counted> {
-    let mut categories: BTreeMap<String, usize> = BTreeMap::new();
-    let mut libraries: BTreeMap<String, usize> = BTreeMap::new();
-    let mut licenses: BTreeMap<String, usize> = BTreeMap::new();
-    let mut owners: BTreeMap<String, usize> = BTreeMap::new();
-    for entry in entries {
-        for category in entry.categories() {
-            *categories.entry(category).or_default() += 1;
-        }
-        bump(&mut libraries, entry.library());
-        bump(&mut licenses, entry.license());
-        bump(&mut owners, Some(entry.repo.namespace.clone()));
-    }
+/// The sidebar groups of `counts`, each with its most common choices and the chosen one.
+pub(crate) fn counts_of(counts: ModelCounts, filters: &Filters) -> Vec<Counted> {
     vec![
         (
             "Categories",
             "category",
-            top(categories, filters.category.as_deref()),
+            top(counts.categories, filters.category.as_deref()),
         ),
         (
             "Libraries",
             "library",
-            top(libraries, filters.library.as_deref()),
+            top(counts.libraries, filters.library.as_deref()),
         ),
         (
             "Licenses",
             "license",
-            top(licenses, filters.license.as_deref()),
+            top(counts.licenses, filters.license.as_deref()),
         ),
-        ("Owners", "owner", top(owners, filters.owner.as_deref())),
+        (
+            "Owners",
+            "owner",
+            top(counts.owners, filters.owner.as_deref()),
+        ),
     ]
 }
 
-fn bump(counts: &mut BTreeMap<String, usize>, key: Option<String>) {
-    if let Some(key) = key {
-        *counts.entry(key).or_default() += 1;
-    }
-}
-
-/// The most common choices: highest count first, then by name. `keep` stays in the list.
-fn top(counts: BTreeMap<String, usize>, keep: Option<&str>) -> Vec<(String, usize)> {
+/// The most common choices, in the order the store gave them. `keep` stays in the list even when
+/// it is not among the most common, so it can always be turned off.
+fn top(counted: Vec<(String, u64)>, keep: Option<&str>) -> Vec<(String, usize)> {
     // A value the filter would cut short could never be selected, so it is not offered.
-    let mut ordered: Vec<(String, usize)> = counts
+    let mut shown: Vec<(String, usize)> = counted
         .into_iter()
         .filter(|(value, _)| value.chars().count() <= MAX_TEXT_CHARS)
+        .map(|(value, count)| (value, usize::try_from(count).unwrap_or(usize::MAX)))
         .collect();
-    ordered.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let kept = ordered
+    let kept = shown
         .iter()
         .skip(MAX_CHOICES)
         .find(|(value, _)| Some(value.as_str()) == keep)
         .cloned();
-    ordered.truncate(MAX_CHOICES);
-    ordered.extend(kept);
-    ordered
+    shown.truncate(MAX_CHOICES);
+    shown.extend(kept);
+    shown
 }
 
-/// The sidebar groups for the counted choices, each link toggling its filter.
-pub(crate) fn facet_groups<'a>(counted: &'a [Counted], filters: &Filters) -> Vec<FacetGroup<'a>> {
+/// The sidebar groups for the counted choices, each link toggling its filter and going back to
+/// the first page.
+pub(crate) fn facet_groups<'a>(counted: &'a [Counted], listing: &Listing) -> Vec<FacetGroup<'a>> {
     counted
         .iter()
         .map(|(title, param, choices)| FacetGroup {
@@ -312,13 +449,95 @@ pub(crate) fn facet_groups<'a>(counted: &'a [Counted], filters: &Filters) -> Vec
                 .iter()
                 .map(|(value, count)| FacetItem {
                     label: value,
-                    href: filters.toggled(param, value).href(),
+                    href: listing.toggled(param, value).href(),
                     count: *count,
-                    active: filters.value(param) == Some(value.as_str()),
+                    active: listing.filters.value(param) == Some(value.as_str()),
                 })
                 .collect(),
         })
         .collect()
+}
+
+/// The addresses of the previous and the next page, when there are those pages.
+pub(crate) fn pager_links(
+    listing: &Listing,
+    page: u32,
+    pages: u32,
+) -> (Option<String>, Option<String>) {
+    let prev = (page > 1).then(|| listing.on_page(page - 1).href());
+    let next = (page < pages).then(|| listing.on_page(page + 1).href());
+    (prev, next)
+}
+
+/// One model as the lists show it.
+pub(crate) struct Shown {
+    /// `namespace/name`.
+    pub(crate) name: String,
+    /// The page address of the model.
+    pub(crate) href: String,
+    pub(crate) visibility: Visibility,
+    /// `Updated 16 Dec 2026 · 5 files · 2.8 MB`, or a note that nothing was pushed yet.
+    pub(crate) summary: String,
+    /// The first category of the model, when it has one.
+    pub(crate) topic: Option<String>,
+}
+
+/// The rows of the models of `found` that the caller may see, in order. The store applies the same
+/// rule, so a model the rule hides is a defect: it is logged and left out.
+pub(crate) async fn shown_of(state: &AppState, auth: &Auth, found: Vec<FoundModel>) -> Vec<Shown> {
+    let mut shown = Vec::with_capacity(found.len());
+    for model in found {
+        if !can_see(auth, &model.repo) {
+            tracing::error!(
+                namespace = %model.repo.namespace,
+                name = %model.repo.name,
+                "a listed model was hidden from the caller by the rule of the card"
+            );
+            continue;
+        }
+        shown.push(shown_one(state, model).await);
+    }
+    shown
+}
+
+async fn shown_one(state: &AppState, model: FoundModel) -> Shown {
+    let (summary, topic) = match &model.head {
+        Some(head) => (head_line(head), head.topic.clone()),
+        None => (unindexed_line(state, &model.repo).await, None),
+    };
+    let Repo {
+        namespace,
+        name,
+        visibility,
+        ..
+    } = &model.repo;
+    Shown {
+        name: format!("{namespace}/{name}"),
+        href: urls::model_path(namespace, name),
+        visibility: *visibility,
+        summary,
+        topic,
+    }
+}
+
+/// The summary of a model whose head the index describes.
+fn head_line(head: &FoundHead) -> String {
+    let noun = if head.files == 1 { "file" } else { "files" };
+    format!(
+        "Updated {} · {} {noun} · {}",
+        human_date(&head.updated_at),
+        head.files,
+        human_size(head.bytes)
+    )
+}
+
+/// The summary of a model the index does not describe yet: nothing pushed, or not indexed yet.
+async fn unindexed_line(state: &AppState, repo: &Repo) -> String {
+    if default_head(state, repo).await.is_some() {
+        "Details not indexed yet".to_owned()
+    } else {
+        "Nothing pushed yet".to_owned()
+    }
 }
 
 #[cfg(test)]

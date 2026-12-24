@@ -665,14 +665,11 @@ async fn namespace_page(
     headers: HeaderMap,
     uri: Uri,
 ) -> Response {
-    let repos = crate::models::visible_repos(&state, &auth, None, usize::MAX)
-        .await
-        .unwrap_or_default();
-    let mine: Vec<Repo> = repos
-        .into_iter()
-        .filter(|repo| repo.namespace == namespace.to_ascii_lowercase())
-        .collect();
-    if mine.is_empty() && !namespace_exists(&state, &namespace).await {
+    let models = match crate::catalog::namespace_models(&state, &auth, &namespace).await {
+        Ok(models) => models,
+        Err(err) => return crate::repo_auth::store_failed(&state, "listing a namespace", &err),
+    };
+    if models.is_empty() && !namespace_exists(&state, &namespace).await {
         return respond_problem(
             &state,
             uri.path(),
@@ -683,8 +680,15 @@ async fn namespace_page(
     }
     let org = crate::orgs::get_org(&state, &auth, &namespace).await.ok();
     let profile = org.as_ref().map(profile_of);
-    crate::explore::namespace_response(&state, &auth, &headers, &namespace, &mine, profile.as_ref())
-        .await
+    crate::explore::namespace_response(
+        &state,
+        &auth,
+        &headers,
+        &namespace,
+        models,
+        profile.as_ref(),
+    )
+    .await
 }
 
 /// The profile of an organization as the namespace page shows it.

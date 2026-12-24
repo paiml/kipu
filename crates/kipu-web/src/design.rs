@@ -5,6 +5,7 @@
 use kipu_core::Visibility;
 use maud::{html, Markup};
 
+use crate::catalog::pager;
 use crate::components::{
     banner, blank_slate, breadcrumb, button, checkbox_field, command_snippet, file_table,
     model_list, page_title, select_field, submit_button, tabs, text_field, visibility_badge,
@@ -32,6 +33,7 @@ pub fn design_gallery() -> Markup {
             (section("Command snippet", &snippets()))
             (section("Blank slate", &blank()))
             (section("Breadcrumb", &crumbs()))
+            (section("Pager", &pagers()))
             (section("Forms", &forms()))
         },
     )
@@ -172,6 +174,11 @@ fn crumbs() -> Markup {
         (breadcrumb(&[("acme", Some("#acme")), ("classifier", None)]))
         (visibility_badge(Visibility::Gated))
     }
+}
+
+/// The pager of a list of several pages, halfway through.
+fn pagers() -> Markup {
+    pager(2, 7, Some("/models?page=1"), Some("/models?page=3"))
 }
 
 /// Labelled inputs with a hint, an error state and a submit button.

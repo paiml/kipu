@@ -37,8 +37,17 @@ pub async fn run_conformance<S: MetadataStore + 'static>(store: Arc<S>) -> Resul
     crate::conformance_admin::run(store.as_ref()).await?;
     crate::conformance_orgs::run(store.as_ref()).await?;
     crate::conformance_teams::run(store.as_ref()).await?;
-    crate::conformance_jobs::run(store.as_ref()).await?;
-    crate::conformance_gc::run(store.as_ref()).await
+    run_whole_store_checks(store.as_ref()).await
+}
+
+/// The checks of jobs, search, moves, garbage collection and backups, in the order they need: the
+/// last ones look at everything that the earlier ones stored.
+async fn run_whole_store_checks<S: MetadataStore>(store: &S) -> Result<(), String> {
+    crate::conformance_jobs::run(store).await?;
+    crate::conformance_search::run(store).await?;
+    crate::conformance_moves::run(store).await?;
+    crate::conformance_gc::run(store).await?;
+    crate::conformance_backup::run(store).await
 }
 
 /// Settings, accounts, repositories, blobs, commits, contention and audit.

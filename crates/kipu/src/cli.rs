@@ -9,7 +9,8 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use kipu_api::operator::MAX_TOKEN_DAYS;
 use tracing_subscriber::EnvFilter;
 
-use crate::cli_jobs::{FsckArgs, GcArgs};
+use crate::cli_data::{BackupArgs, MigrateDbArgs, RestoreArgs};
+use crate::cli_jobs::{FsckArgs, GcArgs, MoveArgs};
 use crate::cli_lifecycle::{ModelLifecycle, PurgeArgs, TagCommand};
 use crate::cli_orgs::{AccessCommand, OrgCommand, TeamCommand};
 use crate::remote::{self, RepoRef, Target, DEFAULT_BRANCH};
@@ -81,6 +82,12 @@ pub(crate) enum Command {
     Gc(GcArgs),
     /// Check the stored files against the database.
     Fsck(FsckArgs),
+    /// Write a backup of the database. Runs on the server's host and may run while it serves.
+    Backup(BackupArgs),
+    /// Restore a backup into an empty database.
+    Restore(RestoreArgs),
+    /// Apply pending database migrations, or with --check only list them.
+    MigrateDb(MigrateDbArgs),
 }
 
 /// Administration commands.
@@ -186,6 +193,8 @@ pub(crate) enum ModelCommand {
     /// Who may act on a repository: accounts and teams with a role.
     #[command(subcommand)]
     Access(AccessCommand),
+    /// Move the files of a model to another storage backend.
+    Move(MoveArgs),
 }
 
 /// Visibility keywords accepted by `model create` and `model visibility`.
@@ -249,12 +258,65 @@ pub(crate) struct PullArgs {
     pub(crate) force: bool,
 }
 
-/// Arguments of `ls`.
+/// Arguments of `ls`. Without a model name the models are listed, and the filters, the sort and
+/// the limit apply to that listing. With a name the files of a revision are listed, and none of
+/// those options may be given.
 #[derive(Debug, Args)]
 pub(crate) struct LsArgs {
     /// Repository and optional revision. Without it, the models are listed.
-    #[arg(value_name = "NS/NAME[@REV]", value_parser = remote::parse_target)]
+    #[arg(
+        value_name = "NS/NAME[@REV]",
+        value_parser = remote::parse_target,
+        conflicts_with_all = ["search", "task", "library", "license", "owner", "sort", "limit"],
+    )]
     pub(crate) target: Option<Target>,
+    /// Find models whose name, tags or card contain this text.
+    #[arg(long, value_name = "TEXT")]
+    pub(crate) search: Option<String>,
+    /// List models that carry this task or tag.
+    #[arg(long, value_name = "TASK")]
+    pub(crate) task: Option<String>,
+    /// List models written for this library.
+    #[arg(long, value_name = "LIBRARY")]
+    pub(crate) library: Option<String>,
+    /// List models with this license.
+    #[arg(long, value_name = "LICENSE")]
+    pub(crate) license: Option<String>,
+    /// List models of this namespace.
+    #[arg(long, value_name = "NS")]
+    pub(crate) owner: Option<String>,
+    /// Order of the models.
+    #[arg(long, value_name = "ORDER", value_enum)]
+    pub(crate) sort: Option<SortArg>,
+    /// Most models to show, counted over all pages.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub(crate) limit: Option<u32>,
+}
+
+/// Orders accepted by `ls --sort`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum SortArg {
+    /// By namespace and name.
+    Name,
+    /// Most recently updated first.
+    Updated,
+    /// Largest first.
+    Size,
+}
+
+impl SortArg {
+    /// The keyword the server takes for this order.
+    pub(crate) fn keyword(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Updated => "updated",
+            Self::Size => "size",
+        }
+    }
 }
 
 /// Arguments of `log`.
@@ -303,6 +365,9 @@ pub(crate) async fn run() -> Result<()> {
         Command::Smoke(args) => crate::commands::smoke(&global, args).await,
         Command::Gc(args) => crate::commands_jobs::gc(&global, args).await,
         Command::Fsck(args) => crate::commands_jobs::fsck(&global, args).await,
+        Command::Backup(args) => crate::commands_data::backup(args).await,
+        Command::Restore(args) => crate::commands_data::restore(args).await,
+        Command::MigrateDb(args) => crate::commands_data::migrate_db(args).await,
     }
 }
 

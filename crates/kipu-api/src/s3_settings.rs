@@ -134,16 +134,19 @@ impl S3Settings {
 impl CredentialRef {
     /// Read the `ACCESS_KEY:SECRET_KEY` pair from the variable or file. Called at startup.
     pub fn load(&self) -> Result<(String, String), CredentialError> {
-        let raw = match self {
-            Self::Env(name) => read_env(name)?,
-            Self::File(path) => {
-                fs::read_to_string(path).map_err(|source| CredentialError::Read {
-                    path: path.clone(),
-                    source,
-                })?
-            }
-        };
-        parse_pair(&raw)
+        parse_pair(&self.read_raw()?)
+    }
+
+    /// Read the secret text exactly as the variable or file holds it. Called at startup, by
+    /// every section that takes a secret (S3 credentials and the database password).
+    pub fn read_raw(&self) -> Result<String, CredentialError> {
+        match self {
+            Self::Env(name) => read_env(name),
+            Self::File(path) => fs::read_to_string(path).map_err(|source| CredentialError::Read {
+                path: path.clone(),
+                source,
+            }),
+        }
     }
 }
 

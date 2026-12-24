@@ -8,29 +8,15 @@
 //! The statements are shared with the PostgreSQL store: the files in `sql` are compiled once per
 //! database against the types and helpers that this module gives them.
 
-#[path = "../sql/admin.rs"]
-mod admin;
-#[path = "../sql/gc.rs"]
-mod gc;
-#[path = "../sql/jobs.rs"]
-mod jobs;
-#[path = "../sql/lifecycle.rs"]
-mod lifecycle;
-#[path = "../sql/locations.rs"]
-mod locations;
-#[path = "../sql/maintenance.rs"]
-mod maintenance;
-#[path = "../sql/orgs.rs"]
-mod orgs;
-#[path = "../sql/store.rs"]
-mod store;
-#[path = "../sql/teams.rs"]
-mod teams;
-#[path = "../sql/transfer.rs"]
-mod transfer;
+#[path = "../sql/mod.rs"]
+mod sql;
 
 #[cfg(test)]
 mod admin_tests;
+#[cfg(test)]
+pub(crate) mod backup_tests;
+#[cfg(test)]
+mod earlier_schemas;
 #[cfg(test)]
 mod gc_tests;
 #[cfg(test)]
@@ -40,13 +26,14 @@ mod locations_tests;
 #[cfg(test)]
 mod orgs_tests;
 #[cfg(test)]
+mod search_tests;
+#[cfg(test)]
 mod store_tests;
 
 use std::path::Path;
 use std::time::Duration;
 
 use sqlx::migrate::Migrator;
-use sqlx::query::Query;
 use sqlx::sqlite::{
     SqliteArguments, SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions,
     SqliteRow,
@@ -65,8 +52,6 @@ use SqliteStore as Store;
 static MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const FILE_POOL_SIZE: u32 = 8;
-/// Unfolds the JSON array of digests bound as $3 into rows.
-const UNTRACKED: &str = "SELECT value FROM json_each($3)";
 
 /// SQLite-backed metadata store.
 #[derive(Debug, Clone)]
@@ -113,18 +98,44 @@ impl SqliteStore {
     }
 }
 
+/// A `SELECT` that unfolds the JSON array of strings bound as `$placeholder` into rows.
+fn json_rows(placeholder: usize) -> String {
+    format!("SELECT value FROM json_each(${placeholder})")
+}
+
+/// The condition that the index row `s` holds the words that [`word_query`] was given, bound as
+/// `$placeholder`.
+fn words_match(placeholder: usize) -> String {
+    format!("s.id IN (SELECT rowid FROM repo_search_words WHERE repo_search_words MATCH ${placeholder})")
+}
+
+/// The condition that `haystack` contains the text bound as `$placeholder`, ignoring case.
+fn text_contains(haystack: &str, placeholder: usize) -> String {
+    format!("instr(lower({haystack}), lower(${placeholder})) > 0")
+}
+
+/// The search for index text in which every one of `words` begins a word, such as
+/// `"bert"* "base"*`. The words are letters and digits only.
+fn word_query(words: impl Iterator<Item = String>) -> String {
+    words
+        .map(|word| format!("\"{word}\"*"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Begin a transaction that holds the write lock from its first statement.
 async fn begin_write(pool: &Pool) -> std::result::Result<Transaction<'static, Db>, sqlx::Error> {
     pool.begin_with("BEGIN IMMEDIATE").await
 }
 
-/// Run one statement in a write transaction and return how many rows it changed.
-async fn write_one(
-    pool: &Pool,
-    statement: Query<'_, Db, DbArguments>,
-) -> std::result::Result<u64, sqlx::Error> {
-    let mut tx = begin_write(pool).await?;
-    let done = statement.execute(&mut *tx).await?;
-    tx.commit().await?;
-    Ok(done.rows_affected())
+/// Counts the migrations table, which is absent until the first migration runs.
+const MIGRATIONS_TABLE_COUNT: &str =
+    "SELECT CAST(COUNT(*) AS BIGINT) FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations'";
+/// Statements that run after restored rows are written, to bring identity counters up to date.
+/// SQLite keeps its counters in the rows that it inserts, so there are none.
+const RESTORE_FIXUPS: &[&str] = &[];
+
+/// Begin a read transaction. SQLite fixes its view of the database at the first read.
+async fn begin_snapshot(pool: &Pool) -> std::result::Result<Transaction<'static, Db>, sqlx::Error> {
+    pool.begin().await
 }

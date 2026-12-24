@@ -5,7 +5,7 @@
 # from there; the container image expects it mounted at the same path (Dockerfile).
 #
 # Status: `kipu serve` reads data_dir, [server], [database], [limits], [gc] and [storage.<name>]
-# with kind = "local" or "s3". The smb kind is refused at startup. [bootstrap]
+# with kind = "local" or "s3". [bootstrap]
 # is read at startup and does what `kipu admin bootstrap` does.
 
 # Runtime state directory. The first-run unlock token is written to
@@ -27,6 +27,12 @@ base_url = "https://kipu.example.internal"
 [database]
 # SQLite in WAL mode is the default for one node. The file must be writable by the service.
 url = "sqlite:///var/lib/kipu/kipu.db"
+# PostgreSQL instead: a postgres:// address with no password in it, and the password from
+# a variable or file. Use one or the other, not both.
+# url = "postgres://kipu@db.example.internal:5432/kipu?sslmode=verify-full"
+# password = "env:KIPU_DB_PASSWORD"
+# password = "file:/run/secrets/kipu-db-password"
+# A password is refused with SQLite, and an address that holds one is refused in any form.
 
 [limits]
 # View-only repositories still serve text files up to this size, so a card renders. Default 256 KiB.
@@ -75,11 +81,11 @@ root = "/var/lib/kipu"
 # Required: env:NAME for an environment variable, or file:/absolute/path.
 # credentials = "env:KIPU_ARCHIVE_S3"
 
-# planned: SMB backend.
+# A network share, mounted by the operating system. Kipu refuses to start when the database
+# lists files here and the folder is empty, because the share is then probably not mounted.
 # [storage.nas]
-# kind = "smb"
-# share = "//nas.example.internal/models"
-# credentials = "file:/run/secrets/kipu-nas"
+# kind = "local"
+# root = "/mnt/models/kipu"
 
 # Skips the first-run wizard for containers and CI. The keys mirror
 # the flags of `kipu admin bootstrap`. The password is read from a file and never

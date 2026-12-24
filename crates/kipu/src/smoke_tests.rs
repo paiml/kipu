@@ -9,7 +9,7 @@ use anyhow::anyhow;
 use kipu_api::config::Config;
 use kipu_api::operator::issue_token;
 use kipu_api::setup::bootstrap_admin;
-use kipu_api::state::{open_sqlite, AppState};
+use kipu_api::state::{open_store, AppState};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 
@@ -241,10 +241,10 @@ pub(crate) async fn live_server() -> (TempDir, String, String) {
 pub(crate) async fn live_server_with(scopes: &[&str]) -> (TempDir, String, String) {
     let dir = TempDir::new().unwrap();
     let config = Config::defaults(dir.path().join("data"));
-    let store = open_sqlite(&config).await.unwrap();
+    let store = open_store(&config).await.unwrap();
     let password = dir.path().join("password");
     fs::write(&password, "correct horse battery").unwrap();
-    bootstrap_admin(&store, &config, "ada", &password)
+    bootstrap_admin(store.as_ref(), &config, "ada", &password)
         .await
         .unwrap();
     let state = AppState::open(config).await.unwrap();

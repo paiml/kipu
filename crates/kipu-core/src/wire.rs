@@ -47,15 +47,24 @@ pub struct ModelSummary {
     pub default_branch: String,
     /// Revision at the head of the default branch, when it has one.
     pub head: Option<Digest>,
+    /// Creation time of that revision. Absent when nothing was pushed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    /// Bytes of the files of that revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
 }
 
 /// `GET /api/v1/models`: one page of repositories the caller may see.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelList {
-    /// The repositories of this page, ordered by namespace and name.
+    /// The repositories of this page, by namespace and name unless another order was asked for.
     pub models: Vec<ModelSummary>,
     /// Cursor for the next page, `null` on the last.
     pub next_cursor: Option<String>,
+    /// How many repositories match on all pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
 }
 
 /// `GET /api/v1/whoami`: the account behind the credential.

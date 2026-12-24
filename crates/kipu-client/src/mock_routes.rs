@@ -45,6 +45,8 @@ pub(crate) async fn create_model(
         visibility: body.visibility.unwrap_or_else(|| "private".to_owned()),
         default_branch: "main".to_owned(),
         head: None,
+        bytes: None,
+        updated_at: None,
     };
     state.models.insert(key, summary.clone());
     (StatusCode::CREATED, Json(summary)).into_response()
@@ -53,17 +55,48 @@ pub(crate) async fn create_model(
 pub(crate) async fn list_models(
     State(shared): State<Shared>,
     Query(params): Query<HashMap<String, String>>,
-) -> Json<ModelList> {
+) -> Response {
+    if params
+        .get("sort")
+        .is_some_and(|sort| !matches!(sort.as_str(), "name" | "updated" | "size"))
+    {
+        return problem(
+            StatusCode::BAD_REQUEST,
+            "invalid-request",
+            "unknown sort order",
+        );
+    }
     let limit = numeric(&params, "limit").unwrap_or(DEFAULT_LIMIT);
     let offset = numeric(&params, "cursor").unwrap_or(0);
     let state = lock(&shared);
-    let all: Vec<ModelSummary> = state.models.values().cloned().collect();
+    let all: Vec<ModelSummary> = state
+        .models
+        .values()
+        .filter(|model| matches_search(model, &params))
+        .cloned()
+        .collect();
     let models = all.iter().skip(offset).take(limit).cloned().collect();
     let next_cursor = (offset + limit < all.len()).then(|| (offset + limit).to_string());
     Json(ModelList {
         models,
         next_cursor,
+        total: Some(u64::try_from(all.len()).unwrap_or(u64::MAX)),
     })
+    .into_response()
+}
+
+/// Whether a repository passes the filters of a listing. The mock keeps no tags, libraries or
+/// licenses, so those filters match everything; `q` matches the part of `namespace/name` that
+/// contains it, ignoring case, and `namespace` must be equal.
+fn matches_search(model: &ModelSummary, params: &HashMap<String, String>) -> bool {
+    let full_name = format!("{}/{}", model.namespace, model.name).to_lowercase();
+    let text_ok = params
+        .get("q")
+        .is_none_or(|text| full_name.contains(&text.to_lowercase()));
+    let namespace_ok = params
+        .get("namespace")
+        .is_none_or(|namespace| *namespace == model.namespace);
+    text_ok && namespace_ok
 }
 
 fn numeric(params: &HashMap<String, String>, key: &str) -> Option<usize> {
