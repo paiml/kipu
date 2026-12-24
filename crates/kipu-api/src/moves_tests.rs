@@ -367,8 +367,10 @@ async fn a_purge_also_removes_a_copy_that_finished_while_it_waited() {
     let state = &u.fx.state;
     let held = state.blob_locks.lock(DEFAULT_STORAGE, digest).await;
     let copy_then_release = async {
-        // Long enough for the purge to list the backends and wait for the lock.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        state
+            .blob_locks
+            .until_awaited(DEFAULT_STORAGE, digest)
+            .await;
         let archive = state.blobs.get(ARCHIVE).unwrap();
         archive
             .put(&digest, bytes_stream(THREE.to_vec()))
@@ -395,8 +397,10 @@ async fn an_upload_that_a_move_ended_is_not_reported_as_stored() {
     let digest = Digest::blake3_of(FOUR);
     let held = state.blob_locks.lock(DEFAULT_STORAGE, digest).await;
     let move_then_release = async {
-        // Long enough for the upload to reach the lock.
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        state
+            .blob_locks
+            .until_awaited(DEFAULT_STORAGE, digest)
+            .await;
         for data in [ONE, TWO, THREE] {
             let record = BlobRecord {
                 blake3: Digest::blake3_of(data),

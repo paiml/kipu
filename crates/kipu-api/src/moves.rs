@@ -7,6 +7,7 @@
 //! they are until garbage collection removes the ones that no model on the old backend uses.
 
 use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use futures::{stream, StreamExt};
@@ -116,24 +117,36 @@ impl Progress {
         }
     }
 
-    /// One more file is done. The database hears of it at most once a second.
-    async fn file_done(&mut self, state: &AppState, size: u64) {
+    /// One more file is done. The text to save, at most once a second.
+    fn file_done(&mut self, size: u64) -> Option<String> {
         self.done.add(size);
         if self
             .last_write
             .is_some_and(|at| at.elapsed() < PROGRESS_EVERY)
         {
-            return;
+            return None;
         }
         self.last_write = Some(Instant::now());
-        let text = json!(JobProgress {
+        let progress = JobProgress {
             done: self.done,
             total: self.total,
-        })
-        .to_string();
-        if let Err(err) = state.meta.set_job_progress(self.id, &text).await {
-            tracing::warn!(error = %err, job = self.id, "saving the progress of a move failed");
-        }
+        };
+        Some(json!(progress).to_string())
+    }
+}
+
+/// Count a file as done, and save the progress when it is time to. A failure to save it does not
+/// stop the move.
+async fn save_progress(ends: Ends<'_>, progress: &Mutex<&mut Progress>, size: u64) {
+    let (id, text) = {
+        let mut progress = progress.lock().unwrap_or_else(PoisonError::into_inner);
+        (progress.id, progress.file_done(size))
+    };
+    let Some(text) = text else {
+        return;
+    };
+    if let Err(err) = ends.state.meta.set_job_progress(id, &text).await {
+        tracing::warn!(error = %err, job = id, "saving the progress of a move failed");
     }
 }
 
@@ -258,19 +271,32 @@ async fn copy_round(
 ) -> Result<(), Fault> {
     let blobs = ends.state.meta.repo_blobs(repo_id).await?;
     progress.begin_round(&blobs);
+    let progress = Mutex::new(progress);
     let mut placing = stream::iter(blobs)
-        .map(|blob| place(ends, blob))
+        .map(|blob| place_and_count(ends, blob, &progress))
         .buffer_unordered(PARALLEL);
+    // Nothing may be awaited in this loop but the stream. The copies only advance while it is
+    // polled, and one of them can be inside a write transaction that everything else waits for.
     while let Some(outcome) = placing.next().await {
         let (digest, placed) = outcome?;
-        let size = match placed {
-            Placed::Copied(size) | Placed::Present(size) => size,
-            Placed::Purged => 0,
-        };
         tally.add(digest, placed);
-        progress.file_done(ends.state, size).await;
     }
     Ok(())
+}
+
+/// Place one file, then count it in the progress of the round.
+async fn place_and_count(
+    ends: Ends<'_>,
+    blob: BlobRecord,
+    progress: &Mutex<&mut Progress>,
+) -> Result<(Digest, Placed), Fault> {
+    let (digest, placed) = place(ends, blob).await?;
+    let size = match placed {
+        Placed::Copied(size) | Placed::Present(size) => size,
+        Placed::Purged => 0,
+    };
+    save_progress(ends, progress, size).await;
+    Ok((digest, placed))
 }
 
 /// Hold the file on both backends, locked by name as a purge locks them, so that neither waits for
