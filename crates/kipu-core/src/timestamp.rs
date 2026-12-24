@@ -5,14 +5,28 @@ use time::format_description::well_known::Rfc3339;
 use time::macros::format_description;
 use time::{OffsetDateTime, PrimitiveDateTime};
 
+use crate::EntityId;
+
 /// Length of `YYYY-MM-DDTHH:MM:SSZ`.
 const LEN: usize = 20;
 
 /// The current time as `YYYY-MM-DDTHH:MM:SSZ`.
 #[must_use]
 pub fn now_rfc3339() -> String {
-    let now = OffsetDateTime::now_utc();
-    let whole = now.replace_nanosecond(0).unwrap_or(now);
+    whole_seconds(OffsetDateTime::now_utc())
+}
+
+/// When `id` was made, as `YYYY-MM-DDTHH:MM:SSZ`: every generated id begins with its time. `None`
+/// for an id that carries no time.
+#[must_use]
+pub fn made_at(id: &EntityId) -> Option<String> {
+    let (seconds, _) = id.uuid().get_timestamp()?.to_unix();
+    let at = OffsetDateTime::from_unix_timestamp(i64::try_from(seconds).ok()?).ok()?;
+    Some(whole_seconds(at))
+}
+
+fn whole_seconds(at: OffsetDateTime) -> String {
+    let whole = at.replace_nanosecond(0).unwrap_or(at);
     whole.format(&Rfc3339).unwrap_or_default()
 }
 
@@ -37,6 +51,13 @@ mod tests {
         let now = now_rfc3339();
         assert_eq!(now.len(), LEN);
         assert!(is_canonical(&now), "{now}");
+    }
+
+    #[test]
+    fn an_id_tells_when_it_was_made() {
+        let before = now_rfc3339();
+        let made = made_at(&EntityId::generate(crate::IdKind::Repo)).unwrap();
+        assert!((before..=now_rfc3339()).contains(&made), "{made}");
     }
 
     #[test]

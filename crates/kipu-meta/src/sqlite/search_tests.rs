@@ -236,6 +236,7 @@ fn timing_queries() -> Vec<(Audience, ModelFilter, ModelSort)> {
                 library: (i % 5 == 0).then(|| format!("lib-{}", i % 10)),
                 license: (i % 7 == 0).then(|| format!("lic-{}", i % 5)),
                 owner: (i % 11 == 0).then(|| format!("ns{:03}", i % 100)),
+                tags: Vec::new(),
             };
             (audiences[i % 5].clone(), filter, sorts[i % 3])
         })

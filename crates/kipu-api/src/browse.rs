@@ -193,21 +193,28 @@ async fn resolve(
     };
     match admit(&state, &access, &located).await {
         Ok(()) => {
-            serve(
-                &state,
-                access.repo(),
-                &located.entry,
-                located.revision,
-                &headers,
-            )
-            .await
+            let identity = Identity {
+                etag: format!("\"{}\"", located.entry.blake3.hex()),
+                extra: vec![(
+                    header::HeaderName::from_static("x-revision"),
+                    located.revision.to_string(),
+                )],
+            };
+            match serve(&state, access.repo(), &located.entry, &headers, &identity).await {
+                Ok(response) => response,
+                Err(refusal) => refusal.into_api(&state),
+            }
         }
         Err(refusal) => deny(refusal.kind, refusal.detail),
     }
 }
 
 /// Check that the file may be served: View-only rules first, then whether it was purged.
-async fn admit(state: &AppState, access: &Access, located: &Located) -> Result<(), Refusal> {
+pub(crate) async fn admit(
+    state: &AppState,
+    access: &Access,
+    located: &Located,
+) -> Result<(), Refusal> {
     if let Access::ViewOnly(_, refusal) = access {
         if !view_only::may_read(state, access.repo(), &located.entry, &located.rows).await {
             return Err(*refusal);
@@ -228,10 +235,13 @@ async fn admit(state: &AppState, access: &Access, located: &Located) -> Result<(
 }
 
 /// A file found in a revision, with the other files of that revision.
-struct Located {
-    revision: Digest,
-    entry: EntryRow,
-    rows: Vec<EntryRow>,
+pub(crate) struct Located {
+    /// The revision that holds the file.
+    pub(crate) revision: Digest,
+    /// The file's entry.
+    pub(crate) entry: EntryRow,
+    /// Every entry of the revision.
+    pub(crate) rows: Vec<EntryRow>,
 }
 
 /// The revision `spec` names and the entry for `path` in it.
@@ -241,9 +251,18 @@ async fn locate(
     spec: &str,
     path: &str,
 ) -> Result<Located, HistoryError> {
-    let meta = state.meta.as_ref();
-    let revision = history::resolve_revision(meta, repo, spec).await?;
-    let rows = meta.list_entries(repo.id, revision).await?;
+    let revision = history::resolve_revision(state.meta.as_ref(), repo, spec).await?;
+    entry_in(state, repo, revision, path).await
+}
+
+/// The entry for `path` in `revision`, which must be a revision of `repo`.
+pub(crate) async fn entry_in(
+    state: &AppState,
+    repo: &Repo,
+    revision: Digest,
+    path: &str,
+) -> Result<Located, HistoryError> {
+    let rows = state.meta.list_entries(repo.id, revision).await?;
     let entry = rows
         .iter()
         .find(|row| row.path == path)
@@ -256,36 +275,44 @@ async fn locate(
     })
 }
 
-/// Stream the blob of `entry`, whole or a range of it.
-async fn serve(
+/// The validators and extra headers that a served file carries.
+pub(crate) struct Identity {
+    /// The `ETag` value, quotes included.
+    pub(crate) etag: String,
+    /// Further headers sent with the file.
+    pub(crate) extra: Vec<(header::HeaderName, String)>,
+}
+
+/// Stream the blob of `entry`, whole or a range of it. Failures are returned for the caller to
+/// render in its own error format.
+pub(crate) async fn serve(
     state: &AppState,
     repo: &Repo,
     entry: &EntryRow,
-    revision: Digest,
     headers: &HeaderMap,
-) -> Response {
-    let etag = format!("\"{}\"", entry.blake3.hex());
-    if etag_matches(headers, &etag) {
-        return with_identity(StatusCode::NOT_MODIFIED.into_response(), &etag, revision);
+    identity: &Identity,
+) -> Result<Response, Refusal> {
+    if etag_matches(headers, &identity.etag) {
+        return Ok(with_identity(
+            StatusCode::NOT_MODIFIED.into_response(),
+            identity,
+        ));
     }
     let Ok(range) = requested_range(headers, entry.size) else {
-        return range_not_satisfiable(&etag, entry.size);
+        return Ok(range_not_satisfiable(&identity.etag, entry.size));
     };
     let window = range.clone().unwrap_or(0..entry.size);
-    let store = match state.blobs_of(repo) {
-        Ok(store) => store,
-        Err(refusal) => return refusal.into_api(state),
-    };
-    let stream = match store.get(&entry.blake3, range.clone()).await {
-        Ok(stream) => stream,
-        Err(StorageError::NotFound(_)) => {
-            return api_problem(state, ProblemKind::Purged, PURGED);
-        }
-        Err(err) => {
-            tracing::error!(error = %err, "reading a blob failed");
-            return Refusal::internal().into_api(state);
-        }
-    };
+    let store = state.blobs_of(repo)?;
+    let stream = store
+        .get(&entry.blake3, range.clone())
+        .await
+        .map_err(|err| match err {
+            StorageError::NotFound(_) => Refusal::new(ProblemKind::Purged, PURGED),
+            err => {
+                tracing::error!(error = %err, "reading a blob failed");
+                Refusal::internal()
+            }
+        })?;
     let status = if range.is_some() {
         StatusCode::PARTIAL_CONTENT
     } else {
@@ -293,7 +320,22 @@ async fn serve(
     };
     let mut response = (status, Body::from_stream(stream)).into_response();
     download_headers(&mut response, entry, window, entry.size, range.is_some());
-    with_identity(response, &etag, revision)
+    Ok(with_identity(response, identity))
+}
+
+/// The answer to a `HEAD` of a file: the headers of the whole file and no body. The blob is not
+/// opened, so the answer does not depend on the bytes being on disk.
+pub(crate) fn head_response(
+    entry: &EntryRow,
+    headers: &HeaderMap,
+    identity: &Identity,
+) -> Response {
+    if etag_matches(headers, &identity.etag) {
+        return with_identity(StatusCode::NOT_MODIFIED.into_response(), identity);
+    }
+    let mut response = StatusCode::OK.into_response();
+    download_headers(&mut response, entry, 0..entry.size, entry.size, false);
+    with_identity(response, identity)
 }
 
 fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
@@ -303,14 +345,12 @@ fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
         .is_some_and(|v| v.split(',').any(|candidate| candidate.trim() == etag))
 }
 
-fn with_identity(mut response: Response, etag: &str, revision: Digest) -> Response {
+fn with_identity(mut response: Response, identity: &Identity) -> Response {
     let map = response.headers_mut();
-    insert(map, header::ETAG, etag);
-    insert(
-        map,
-        header::HeaderName::from_static("x-revision"),
-        &revision.to_string(),
-    );
+    insert(map, header::ETAG, &identity.etag);
+    for (name, value) in &identity.extra {
+        insert(map, name.clone(), value);
+    }
     insert(map, header::ACCEPT_RANGES, "bytes");
     insert(map, header::CACHE_CONTROL, "private, no-cache");
     response

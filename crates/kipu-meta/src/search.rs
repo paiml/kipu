@@ -85,6 +85,9 @@ pub struct ModelFilter {
     pub license: Option<String>,
     /// Namespace.
     pub owner: Option<String>,
+    /// Lower-cased values that must all be on the model: each is a task, a tag or a library, or
+    /// `library:` or `license:` followed by its name.
+    pub tags: Vec<String>,
 }
 
 /// One model of a page.

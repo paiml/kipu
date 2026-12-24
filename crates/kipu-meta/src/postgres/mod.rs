@@ -99,7 +99,7 @@ impl PgStore {
 
 /// A `SELECT` that unfolds the JSON array of strings bound as `$placeholder` into rows.
 fn json_rows(placeholder: usize) -> String {
-    format!("SELECT jsonb_array_elements_text(CAST(${placeholder} AS JSONB))")
+    format!("SELECT jsonb_array_elements_text(CAST(${placeholder} AS JSONB)) AS value")
 }
 
 /// The condition that the index row `s` holds the words that [`word_query`] was given, bound as

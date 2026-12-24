@@ -67,6 +67,18 @@ A pull reads the manifest at a revision, skips every digest already in the local
 
 A client names the protocol major version it speaks in the `Kipu-Protocol` header; a server refuses a version it does not speak instead of misbehaving.
 
+### Hugging Face clients
+
+The routes under `/hf` answer in the form the Hugging Face clients read, so existing scripts can download from Kipu. The layer only translates: access is decided by the same rules as `/api/v1`, and nothing under `/hf` can write.
+
+- A commit id is the first 40 digits of the revision's digest. It always means that revision, never a branch of the same name.
+- A model the caller cannot see answers like one that does not exist: 401 without a token, 404 with one.
+- A View-only model is shown as gated. Its small text files can be read, other files answer 403, and their SHA-256 is left out of listings, as is that of purged files.
+- A purged file stays listed, so that a download of the whole revision fails instead of being silently incomplete.
+- Downloads and likes are not counted and are always 0. Every sort of the model list is by last update.
+
+`scripts/hf-compat.sh` runs the current and an older release of the real client against a throwaway server.
+
 ### Signatures and provenance
 
 A push can carry detached Ed25519 signatures. A signature covers the revision id, and through it every file digest, the author and the message, but not the model's name: a model can be renamed or moved to another namespace without losing its signatures.

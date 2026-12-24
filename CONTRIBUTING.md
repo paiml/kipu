@@ -32,6 +32,7 @@ The quality bar:
 - Parsers and validators of untrusted input get a fuzz target in `fuzz/` (`make fuzz`), and a fuzz finding becomes a regression test and a seed.
 - Self-admitted technical debt markers are not allowed in Rust sources. `make satd` checks this, so fix the problem or open an issue instead of leaving a marker in code.
 - `unwrap`, `expect` and `panic!` are not allowed outside tests. Return errors.
+- A change under `/hf` must pass `scripts/hf-compat.sh`, which runs the real Hugging Face clients. It needs `uv` and network access to fetch them.
 - Every source file starts with `// SPDX-License-Identifier: Apache-2.0`.
 - Public items have a one-line doc comment. Each module has a module-level doc comment.
 - A change includes its tests, including negative cases.

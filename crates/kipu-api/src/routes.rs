@@ -82,6 +82,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::card_preview::routes())
         .merge(crate::card_edit_pages::routes())
         .merge(crate::oidc_pages::routes(&state))
+        .merge(crate::compat::routes())
         .fallback(fallback)
         .layer(from_fn_with_state(
             state.clone(),

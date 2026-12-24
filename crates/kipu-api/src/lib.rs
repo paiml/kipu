@@ -52,6 +52,13 @@ mod catalog;
 mod chrome;
 mod commit;
 mod commit_changes;
+mod compat;
+mod compat_files;
+mod compat_info;
+mod compat_items;
+mod compat_list;
+mod compat_tree;
+mod compat_whoami;
 mod explore;
 mod fsck;
 mod gc;
@@ -118,6 +125,18 @@ mod card_edit_tests;
 mod card_preview_tests;
 #[cfg(test)]
 mod card_tests;
+#[cfg(test)]
+mod compat_attack_tests;
+#[cfg(test)]
+mod compat_files_tests;
+#[cfg(test)]
+mod compat_info_tests;
+#[cfg(test)]
+mod compat_list_tests;
+#[cfg(test)]
+mod compat_test_client;
+#[cfg(test)]
+mod compat_tree_tests;
 #[cfg(test)]
 mod e2e_tests;
 #[cfg(test)]

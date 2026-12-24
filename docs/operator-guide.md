@@ -180,6 +180,18 @@ An administrator suspends an account under **Administration, Users**. It takes e
 
 A backup holds the accounts and tokens of its day. After restoring one, suspend the people again who were removed since.
 
+### Hugging Face tools
+
+People can point the Hugging Face tools at this server. Nothing needs to be configured, and the server never contacts huggingface.co.
+
+```sh
+export HF_ENDPOINT=https://kipu.example.org/hf
+export HF_TOKEN=kipu_...            # an API token with the scope models:read
+hf download acme/classifier
+```
+
+Set `HF_HUB_DISABLE_TELEMETRY=1` on the client to stop the usage reports of its own library. Uploads go through `kipu push` or the browser. While `HF_ENDPOINT` is set, models are looked up on this server only.
+
 ### Lost administrator password (planned)
 
 Run `kipu admin reset-password {handle}` on the server host. It needs filesystem access to the data directory. Physical or shell access to the host is the root of trust, as with a CI server.

@@ -119,25 +119,48 @@ struct ReadCard {
     meta: CardMeta,
 }
 
+/// The metadata of the card of a revision with these files; empty without a readable card.
+pub(crate) async fn card_meta(state: &AppState, repo: &Repo, entries: &[EntryRow]) -> CardMeta {
+    match card_text(state, repo, entries).await {
+        Ok(text) => parse_card(&text).meta,
+        Err(_) => CardMeta::default(),
+    }
+}
+
+/// The text of the card, or why there is none to show.
+async fn card_text(
+    state: &AppState,
+    repo: &Repo,
+    entries: &[EntryRow],
+) -> Result<String, CardOutcome> {
+    let entry = entries
+        .iter()
+        .find(|e| e.path == CARD_PATH)
+        .ok_or(CardOutcome::Missing)?;
+    if entry.size > MAX_CARD_BYTES {
+        return Err(CardOutcome::TooLarge);
+    }
+    read_text(state, repo, &entry.blake3)
+        .await
+        .ok_or(CardOutcome::Missing)
+}
+
 async fn read_card(
     state: &AppState,
     repo: &Repo,
     entries: &[EntryRow],
     base_path: &str,
 ) -> (CardOutcome, ReadCard) {
-    let empty = || ReadCard {
-        html: String::new(),
-        warnings: Vec::new(),
-        meta: CardMeta::default(),
-    };
-    let Some(entry) = entries.iter().find(|e| e.path == CARD_PATH) else {
-        return (CardOutcome::Missing, empty());
-    };
-    if entry.size > MAX_CARD_BYTES {
-        return (CardOutcome::TooLarge, empty());
-    }
-    let Some(text) = read_text(state, repo, &entry.blake3).await else {
-        return (CardOutcome::Missing, empty());
+    let text = match card_text(state, repo, entries).await {
+        Ok(text) => text,
+        Err(outcome) => {
+            let empty = ReadCard {
+                html: String::new(),
+                warnings: Vec::new(),
+                meta: CardMeta::default(),
+            };
+            return (outcome, empty);
+        }
     };
     let card = parse_card(&text);
     let html = kipu_web::markdown::render_card_html(&card.body, base_path);

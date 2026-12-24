@@ -17,6 +17,7 @@ use kipu_core::{timestamp, Digest, EntityId, IdKind};
 use kipu_meta::{Account, AccountGrants, AccountState, MetaError, Token};
 use kipu_web::layout::Viewer;
 
+use crate::compat::{is_hf_path, HfError};
 use crate::http::{accepts_html, respond_problem, see_other_with_cookies, wants_json};
 use crate::oidc_checks;
 use crate::problem::{Problem, ProblemKind};
@@ -136,6 +137,9 @@ impl Failure {
     /// logged without any secret and answered with a generic problem.
     fn into_response(self, state: &AppState, path: &str, headers: &HeaderMap) -> Response {
         match self {
+            Self::TokenRefused if is_hf_path(path) => {
+                with_bearer_challenge(HfError::bad_token().into_response())
+            }
             Self::TokenRefused => bearer_challenge(state, TOKEN_REFUSED_DETAIL),
             Self::Store(err) => {
                 tracing::error!(error = %err, "authentication lookup failed");
@@ -152,7 +156,11 @@ fn bearer_challenge(state: &AppState, detail: &str) -> Response {
         ProblemKind::Unauthenticated,
         detail,
     );
-    let mut response = problem.into_response();
+    with_bearer_challenge(problem.into_response())
+}
+
+/// The response with the `WWW-Authenticate: Bearer` challenge added.
+fn with_bearer_challenge(mut response: Response) -> Response {
     response
         .headers_mut()
         .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));

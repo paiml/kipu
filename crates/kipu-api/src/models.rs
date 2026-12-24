@@ -374,22 +374,33 @@ async fn refs(
 
 /// Query of `GET /api/v1/models`. The aliases are the names the sidebar and the CLI use.
 #[derive(Debug, Deserialize)]
-struct ListQuery {
-    q: Option<String>,
+pub(crate) struct ListQuery {
+    /// Search text.
+    pub(crate) q: Option<String>,
+    /// A task or tag.
     #[serde(alias = "task", alias = "tag")]
-    category: Option<String>,
-    library: Option<String>,
-    license: Option<String>,
+    pub(crate) category: Option<String>,
+    /// A library name.
+    pub(crate) library: Option<String>,
+    /// A license.
+    pub(crate) license: Option<String>,
+    /// The namespace of the models.
     #[serde(alias = "owner")]
-    namespace: Option<String>,
-    sort: Option<String>,
-    limit: Option<u32>,
-    cursor: Option<String>,
+    pub(crate) namespace: Option<String>,
+    /// `name`, `updated` or `size`.
+    pub(crate) sort: Option<String>,
+    /// Models per page.
+    pub(crate) limit: Option<u32>,
+    /// The cursor that the previous page gave.
+    pub(crate) cursor: Option<String>,
+    /// Values that must all be on the model; not a parameter of this listing.
+    #[serde(skip)]
+    pub(crate) tags: Vec<String>,
 }
 
 /// What a listing request asks for, checked before the store is asked anything.
 #[derive(Debug, PartialEq, Eq)]
-struct ListPlan {
+pub(crate) struct ListPlan {
     filter: ModelFilter,
     sort: ModelSort,
     start: ModelStart,
@@ -461,11 +472,12 @@ fn model_filter(query: &ListQuery) -> ModelFilter {
         library: cleaned.library,
         license: cleaned.license,
         owner: cleaned.owner,
+        tags: query.tags.clone(),
     }
 }
 
 /// Check the parameters of a listing request. The error is the sentence shown to the caller.
-fn plan_of(query: &ListQuery) -> Result<ListPlan, &'static str> {
+pub(crate) fn plan_of(query: &ListQuery) -> Result<ListPlan, &'static str> {
     let sort = parse_sort(present(query.sort.as_deref())).ok_or(SORT_DETAIL)?;
     let start = start_of(sort, present(query.cursor.as_deref())).ok_or(CURSOR_DETAIL)?;
     Ok(ListPlan {
@@ -493,7 +505,11 @@ async fn list_models(
 }
 
 /// One page of the models that `auth` may see, as `plan` asks.
-async fn list_page(state: &AppState, auth: &Auth, plan: &ListPlan) -> Result<ModelList, MetaError> {
+pub(crate) async fn list_page(
+    state: &AppState,
+    auth: &Auth,
+    plan: &ListPlan,
+) -> Result<ModelList, MetaError> {
     let Some(audience) = audience_of(auth) else {
         return Ok(ModelList {
             models: Vec::new(),

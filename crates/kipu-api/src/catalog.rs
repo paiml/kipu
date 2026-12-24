@@ -244,6 +244,7 @@ impl Listing {
             library: self.filters.library.clone(),
             license: self.filters.license.clone(),
             owner: self.filters.owner.clone(),
+            tags: Vec::new(),
         }
     }
 

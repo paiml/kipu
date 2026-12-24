@@ -528,13 +528,39 @@ fn facet_cases(label: &str, owner: &str) -> Vec<(ModelFilter, u64)> {
     ]
 }
 
+/// Tags that must all be on a model, with how many repositories have them.
+fn tag_cases(label: &str) -> Vec<(ModelFilter, u64)> {
+    let of = |kinds: &[&str]| ModelFilter {
+        tags: kinds
+            .iter()
+            .map(|kind| match kind.split_once(':') {
+                Some((prefix, name)) => format!("{prefix}:{label}-{name}"),
+                None => format!("{label}-{kind}"),
+            })
+            .collect(),
+        ..text_filter(label)
+    };
+    vec![
+        (of(&["task"]), 2),
+        (of(&["task", "lib"]), 1),
+        (of(&["task", "library:lib", "license:lic"]), 1),
+        (of(&["task", "task"]), 2),
+        (of(&["lic"]), 0),
+        (of(&["library:task"]), 0),
+        (of(&["task", "nothing"]), 0),
+    ]
+}
+
 /// Each facet filters the list.
 async fn facet_filters_list<S: MetadataStore>(
     store: &S,
     label: &str,
     owner: &str,
 ) -> Result<(), String> {
-    for (filter, want) in facet_cases(label, owner) {
+    for (filter, want) in facet_cases(label, owner)
+        .into_iter()
+        .chain(tag_cases(label))
+    {
         let total = admin_total(store, &filter).await?;
         check(
             total == want,

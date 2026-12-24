@@ -35,6 +35,7 @@ Kipu runs as one Rust binary. The control plane (accounts, permissions, manifest
 - Browsing and searching models by name and by the words of their cards, in the browser or with `kipu ls`, with a sidebar of categories, libraries, licenses and owners.
 - Signed revisions with registered Ed25519 keys, which an organization can require, provenance on the model page, and the header of `.apr` files.
 - A download of everything stored about an account, its erasure, retention periods, and links to your privacy notice and terms.
+- Downloads with the Hugging Face tools: `HF_ENDPOINT=https://{your server}/hf` makes `hf download`, `huggingface_hub` and `transformers` read from Kipu, with a Kipu API token as `HF_TOKEN`.
 - Blobs on a local path or in an S3-compatible bucket, chosen per model. A model can be moved to another backend later.
 - SQLite or PostgreSQL for the metadata, with backup and restore on either.
 

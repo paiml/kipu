@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// Placeholders that [`scope_sql`] uses; the page and the counts number their own after them.
-const SCOPE_BINDS: usize = 11;
+const SCOPE_BINDS: usize = 12;
 const REPO_COLUMNS: &str = "r.id, r.namespace, r.name, r.visibility, r.storage_backend, \
      r.default_branch, r.state, r.deleted_at";
 const HEAD_COLUMNS: &str = "s.updated_at AS head_updated_at, s.files AS head_files, \
@@ -56,6 +56,7 @@ struct Scope {
     library: Option<String>,
     license: Option<String>,
     owner: Option<String>,
+    tags: String,
 }
 
 impl Scope {
@@ -73,6 +74,7 @@ impl Scope {
             library: filter.library.clone(),
             license: filter.license.clone(),
             owner: filter.owner.clone(),
+            tags: encode_list(&filter.tags)?,
         })
     }
 
@@ -90,6 +92,7 @@ impl Scope {
             .bind(self.library.as_deref())
             .bind(self.license.as_deref())
             .bind(self.owner.as_deref())
+            .bind(self.tags.as_str())
     }
 }
 
@@ -108,7 +111,19 @@ fn facet_sql(placeholder: usize, kind: &str) -> String {
     )
 }
 
-/// The repositories one caller may list with the filters: the placeholders are the eleven of
+/// The condition that every value of the JSON array bound as `$placeholder` is on the model. A
+/// license needs its prefix, so that it is not taken for a tag.
+fn tags_sql(placeholder: usize) -> String {
+    let wanted = json_rows(placeholder);
+    format!(
+        "NOT EXISTS (SELECT 1 FROM ({wanted}) wanted WHERE NOT EXISTS \
+         (SELECT 1 FROM repo_facets f WHERE f.repo_id = r.id \
+         AND ((f.kind <> 'license' AND f.value = wanted.value) \
+         OR (f.kind <> 'category' AND f.kind || ':' || f.value = wanted.value))))"
+    )
+}
+
+/// The repositories one caller may list with the filters: the placeholders are the twelve of
 /// [`Scope`], in its order.
 fn scope_sql() -> String {
     let only = json_rows(5);
@@ -124,10 +139,11 @@ fn scope_sql() -> String {
          AND (CAST($6 AS TEXT) IS NULL OR {contains} \
          OR (CAST($7 AS TEXT) IS NOT NULL AND {matches})) \
          AND (CAST($11 AS TEXT) IS NULL OR r.namespace = $11) \
-         AND {} AND {} AND {}",
+         AND {} AND {} AND {} AND {}",
         facet_sql(8, "category"),
         facet_sql(9, "library"),
         facet_sql(10, "license"),
+        tags_sql(12),
     )
 }
 
