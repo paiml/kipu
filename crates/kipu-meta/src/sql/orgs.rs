@@ -33,15 +33,17 @@ const UPDATE_ORG: &str = "UPDATE orgs SET display_name = $1, display_name_visibi
      members_visibility = $7, allow_member_repo_create = $8, require_signatures = $9 WHERE id = $10";
 const ORG_HANDLE_OF_ID: &str = "SELECT namespace FROM orgs WHERE id = $1";
 const COUNT_REPOS_IN: &str = "SELECT COUNT(*) FROM repos WHERE namespace = $1";
-const MEMBER_ROLE: &str = "SELECT role FROM memberships WHERE org_id = $1 AND account_id = $2";
+pub(super) const MEMBER_ROLE: &str =
+    "SELECT role FROM memberships WHERE org_id = $1 AND account_id = $2";
 // A suspended or erased owner cannot sign in, so it does not count as someone left in charge.
 const COUNT_OTHER_OWNERS: &str = "SELECT COUNT(*) FROM memberships m \
      JOIN accounts a ON a.id = m.account_id WHERE m.org_id = $1 AND m.role = 'owner' \
      AND a.state = 'active' AND m.account_id <> $2";
 const INSERT_MEMBERSHIP: &str =
     "INSERT INTO memberships (org_id, account_id, role) VALUES ($1, $2, $3)";
+// A role that somebody gives here no longer follows the sign-in service.
 const SET_MEMBER_ROLE: &str =
-    "UPDATE memberships SET role = $1 WHERE org_id = $2 AND account_id = $3";
+    "UPDATE memberships SET role = $1, managed = 0 WHERE org_id = $2 AND account_id = $3";
 const DELETE_MEMBERSHIP: &str = "DELETE FROM memberships WHERE org_id = $1 AND account_id = $2";
 const LIST_MEMBERS: &str = "SELECT a.id, a.handle, a.display_name, m.role FROM memberships m \
      JOIN accounts a ON a.id = m.account_id WHERE m.org_id = $1 ORDER BY a.handle";
@@ -61,7 +63,8 @@ const INVITATION_SELECT: &str = "SELECT i.org_id AS org_id, o.namespace AS org_h
      JOIN accounts b ON b.id = i.invited_by";
 const INVITATION_ROLE: &str =
     "SELECT role FROM org_invitations WHERE org_id = $1 AND account_id = $2";
-const DELETE_INVITATION: &str = "DELETE FROM org_invitations WHERE org_id = $1 AND account_id = $2";
+pub(super) const DELETE_INVITATION: &str =
+    "DELETE FROM org_invitations WHERE org_id = $1 AND account_id = $2";
 const DELETE_TEAM_GRANTS_OF_ORG: &str = "DELETE FROM repo_grants WHERE subject_kind = 'team' \
      AND subject_id IN (SELECT id FROM teams WHERE org_id = $1)";
 const DELETE_TEAM_MEMBERS_OF_ORG: &str = "DELETE FROM team_members WHERE team_id IN \
@@ -237,7 +240,7 @@ async fn apply_set_role(
     Ok(MemberChange::Changed)
 }
 
-async fn apply_remove(
+pub(super) async fn apply_remove(
     conn: &mut Conn,
     org_id: EntityId,
     account_id: EntityId,

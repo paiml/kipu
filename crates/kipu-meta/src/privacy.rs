@@ -5,7 +5,7 @@
 use async_trait::async_trait;
 use kipu_core::{EntityId, OrgRole, RepoRole};
 
-use crate::{Account, AuditEvent, Result, SigningKey, Token};
+use crate::{Account, AuditEvent, Identity, Result, SigningKey, Token};
 
 /// Start of the handle that an erased account gets; a number follows.
 pub const PSEUDONYM_PREFIX: &str = "deleted-user-";
@@ -54,6 +54,8 @@ pub struct PersonalData {
     pub tokens: Vec<Token>,
     /// Signing keys, newest first.
     pub keys: Vec<SigningKey>,
+    /// Identities of sign-in services that open the account.
+    pub identities: Vec<Identity>,
     /// Organizations by handle, with the role held there.
     pub organizations: Vec<(String, OrgRole)>,
     /// `(organization handle, team name)`.
@@ -108,7 +110,7 @@ pub trait PrivacyStore: Send + Sync {
     /// What stands in the way of erasing the account; empty when nothing does.
     async fn erase_blockers(&self, id: EntityId) -> Result<Vec<EraseBlocker>>;
     /// Erase an account in one transaction. The handle and the display name become a pseudonym;
-    /// the email, the password, sessions, tokens, memberships, invitations and roles are deleted;
+    /// the email, the password, linked identities, sessions, tokens, memberships, invitations and roles are deleted;
     /// signing keys lose their name and are revoked at `at`; and models that were already deleted
     /// but could still be restored are removed for good. The account id stays, because revisions
     /// name their author by it.

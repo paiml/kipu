@@ -17,6 +17,7 @@ pub mod error;
 pub mod gate;
 pub mod http;
 pub mod login;
+pub mod oidc_settings;
 pub mod operator;
 pub mod password;
 pub mod policy_settings;

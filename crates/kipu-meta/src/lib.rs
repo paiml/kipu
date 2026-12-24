@@ -11,6 +11,7 @@ pub mod conformance;
 mod conformance_admin;
 mod conformance_backup;
 mod conformance_gc;
+mod conformance_identities;
 mod conformance_jobs;
 mod conformance_lifecycle;
 mod conformance_locations;
@@ -21,6 +22,7 @@ mod conformance_search;
 mod conformance_signing;
 mod conformance_teams;
 mod conformance_transfer;
+mod identities;
 mod lifecycle;
 mod maintenance;
 mod orgs;
@@ -35,6 +37,7 @@ mod teams;
 mod transfer;
 mod validate;
 
+use std::collections::HashMap;
 use std::str::FromStr;
 
 use async_trait::async_trait;
@@ -43,6 +46,7 @@ use kipu_core::{CoreError, Digest, EntityId, Visibility};
 pub use backup::{
     BackupEnd, BackupError, BackupHeader, BackupStore, BACKUP_FORMAT, BACKUP_VERSION,
 };
+pub use identities::{Identity, IdentityStore, MappedTeam, NewIdentity, TeamSync, Unlinked};
 pub use lifecycle::Tombstone;
 pub use maintenance::{
     BackendSwitch, BlobMark, Job, JobKind, JobState, MaintenanceStore, RevisionMarks,
@@ -420,7 +424,14 @@ pub enum AdminChange {
 /// Control-plane storage: settings, accounts, repositories, revisions, refs and audit.
 #[async_trait]
 pub trait MetadataStore:
-    OrgStore + TeamStore + MaintenanceStore + SearchStore + BackupStore + SigningStore + PrivacyStore
+    OrgStore
+    + TeamStore
+    + MaintenanceStore
+    + SearchStore
+    + BackupStore
+    + SigningStore
+    + PrivacyStore
+    + IdentityStore
 {
     /// Apply every pending schema migration. Safe to call repeatedly.
     async fn migrate(&self) -> Result<()>;
@@ -499,6 +510,15 @@ pub trait MetadataStore:
     async fn get_blob(&self, blake3: Digest) -> Result<Option<BlobRecord>>;
     /// A revision of a repository, with its manifest bytes.
     async fn get_revision(&self, repo_id: EntityId, id: Digest) -> Result<Option<RevisionRecord>>;
+    /// The revision of a repository whose id starts with `hex`, 40 or more lowercase hexadecimal
+    /// digits of its BLAKE3 digest. `None` for shorter or other text, and when two ids match.
+    async fn revision_by_prefix(&self, repo_id: EntityId, hex: &str) -> Result<Option<Digest>>;
+    /// The SHA-256 of the files of a revision by their BLAKE3 digest, where one is recorded.
+    async fn revision_sha256s(
+        &self,
+        repo_id: EntityId,
+        revision: Digest,
+    ) -> Result<HashMap<Digest, Digest>>;
     /// The files of a revision, ordered by path.
     async fn list_entries(&self, repo_id: EntityId, revision: Digest) -> Result<Vec<EntryRow>>;
     /// File count and total size in bytes of one revision.

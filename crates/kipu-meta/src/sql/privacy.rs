@@ -15,7 +15,7 @@ use crate::privacy::{
     AuthoredRevision, EraseBlocker, EraseOutcome, OwnedRepo, PersonalData, PrivacyStore,
     SessionInfo, PSEUDONYM_PREFIX,
 };
-use crate::{Account, AccountState, KeyOwner, MetadataStore, Result, SigningStore};
+use crate::{Account, AccountState, IdentityStore, KeyOwner, MetadataStore, Result, SigningStore};
 
 const SESSIONS: &str = "SELECT ip, user_agent, created_at, expires_at FROM sessions \
      WHERE account_id = $1 ORDER BY created_at DESC, id";
@@ -60,7 +60,8 @@ const RENAME_IN_TOKENS: &str = "UPDATE tokens SET namespaces = \
      REPLACE(namespaces, '\"' || $2 || '\"', '\"' || $1 || '\"')";
 const DELETE_REDIRECTS: &str = "DELETE FROM redirects WHERE old_namespace = $1";
 /// Statements that remove what belongs to an account. Each takes the account id.
-const ACCOUNT_CHILDREN: [&str; 6] = [
+const ACCOUNT_CHILDREN: [&str; 7] = [
+    "DELETE FROM identities WHERE account_id = $1",
     "DELETE FROM sessions WHERE account_id = $1",
     "DELETE FROM tokens WHERE owner_id = $1",
     "DELETE FROM team_members WHERE account_id = $1",
@@ -258,6 +259,7 @@ impl PrivacyStore for Store {
             sessions: rows_of(pool, SESSIONS, &text, session_info).await?,
             tokens: self.list_tokens(&text).await?,
             keys: self.list_signing_keys(KeyOwner::Account(id)).await?,
+            identities: self.list_identities(id).await?,
             organizations: rows_of(pool, ORGANIZATIONS, &text, named_role).await?,
             teams: rows_of(pool, TEAMS, &text, |row| {
                 Ok((row.try_get("namespace")?, row.try_get("name")?))

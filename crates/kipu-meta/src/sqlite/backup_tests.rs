@@ -256,19 +256,19 @@ async fn a_restore_into_a_store_with_data_changes_nothing() {
 async fn wrong_schema_format_and_version_are_refused() {
     let bytes = filled_backup().await;
     let header = lines_of(&bytes)[0].clone();
-    let wrong_schema = restore_edited(&bytes, "\"schema\":9", "\"schema\":7").await;
+    let wrong_schema = restore_edited(&bytes, "\"schema\":10", "\"schema\":7").await;
     assert!(
         matches!(
             wrong_schema,
             Err(BackupError::Schema {
                 found: 7,
-                expected: 9
+                expected: 10
             })
         ),
         "{wrong_schema:?}"
     );
     assert!(
-        header.contains("\"schema\":9"),
+        header.contains("\"schema\":10"),
         "the header names the schema"
     );
     let wrong_version = restore_edited(&bytes, "\"version\":1", "\"version\":2").await;
@@ -313,7 +313,7 @@ async fn pending_migrations_work_without_a_migrations_table_and_change_nothing()
     let pending = store.pending_migrations().await.expect("pending");
     assert_eq!(
         pending.len(),
-        9,
+        10,
         "every migration is pending on a new database"
     );
     let tables: i64 = sqlx::query("SELECT COUNT(*) FROM sqlite_master")

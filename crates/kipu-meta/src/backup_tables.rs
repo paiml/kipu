@@ -105,8 +105,25 @@ pub(crate) const TABLES: &[Table] = &[
     },
     Table {
         name: "memberships",
-        columns: &[text("org_id"), text("account_id"), text("role")],
+        columns: &[
+            text("org_id"),
+            text("account_id"),
+            text("role"),
+            integer("managed"),
+        ],
         key: &["org_id", "account_id"],
+    },
+    Table {
+        name: "identities",
+        columns: &[
+            text("issuer"),
+            text("subject"),
+            text("account_id"),
+            text("label"),
+            text("linked_at"),
+            text("last_used_at"),
+        ],
+        key: &["issuer", "subject"],
     },
     Table {
         name: "teams",
@@ -115,7 +132,7 @@ pub(crate) const TABLES: &[Table] = &[
     },
     Table {
         name: "team_members",
-        columns: &[text("team_id"), text("account_id")],
+        columns: &[text("team_id"), text("account_id"), integer("managed")],
         key: &["team_id", "account_id"],
     },
     Table {

@@ -4,6 +4,7 @@
 //! Every commit runs in one write transaction, so concurrent writers queue instead of failing on
 //! a stale read.
 
+use std::collections::HashMap;
 use std::str::FromStr;
 
 use async_trait::async_trait;
@@ -116,16 +117,7 @@ impl MetadataStore for Store {
     }
 
     async fn create_account(&self, new: NewAccount) -> Result<Account> {
-        let account = Account {
-            id: EntityId::generate(IdKind::Account),
-            handle: fold_handle(&new.handle)?,
-            display_name: new.display_name,
-            email: new.email,
-            password_hash: new.password_hash,
-            instance_admin: new.instance_admin,
-            state: AccountState::Active,
-            created_at: timestamp_now(),
-        };
+        let account = account_from_new(new)?;
         let mut tx = begin_write(&self.pool).await?;
         insert_account(&mut tx, &account).await?;
         tx.commit().await?;
@@ -353,6 +345,18 @@ impl MetadataStore for Store {
         transfer::get_revision(&self.pool, repo_id, id).await
     }
 
+    async fn revision_by_prefix(&self, repo_id: EntityId, hex: &str) -> Result<Option<Digest>> {
+        transfer::revision_by_prefix(&self.pool, repo_id, hex).await
+    }
+
+    async fn revision_sha256s(
+        &self,
+        repo_id: EntityId,
+        revision: Digest,
+    ) -> Result<HashMap<Digest, Digest>> {
+        transfer::revision_sha256s(&self.pool, repo_id, revision).await
+    }
+
     async fn list_entries(&self, repo_id: EntityId, revision: Digest) -> Result<Vec<EntryRow>> {
         transfer::list_entries(&self.pool, repo_id, revision).await
     }
@@ -525,7 +529,21 @@ pub(crate) fn stored_id(kind: IdKind, text: &str) -> Result<EntityId> {
         .map_err(|_| MetaError::Invalid(format!("stored id is malformed: {text}")))
 }
 
-async fn insert_account(conn: &mut Conn, account: &Account) -> Result<()> {
+/// A new active account with its id, its folded handle and the time of its creation.
+pub(super) fn account_from_new(new: NewAccount) -> Result<Account> {
+    Ok(Account {
+        id: EntityId::generate(IdKind::Account),
+        handle: fold_handle(&new.handle)?,
+        display_name: new.display_name,
+        email: new.email,
+        password_hash: new.password_hash,
+        instance_admin: new.instance_admin,
+        state: AccountState::Active,
+        created_at: timestamp_now(),
+    })
+}
+
+pub(super) async fn insert_account(conn: &mut Conn, account: &Account) -> Result<()> {
     sqlx::query(INSERT_NAMESPACE)
         .bind(&account.handle)
         .bind(account.id.to_string())

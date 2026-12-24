@@ -22,7 +22,8 @@ pub(crate) async fn run<S: MetadataStore>(store: &S) -> Result<(), String> {
         .map_err(ctx("create the other signer"))?
         .id;
     keys_belong_to_their_owner(store, account, other).await?;
-    signatures_follow_their_revision(store, account).await
+    signatures_follow_their_revision(store, account).await?;
+    revisions_are_found_by_prefix(store).await
 }
 
 fn public(seed: u8) -> PublicKey {
@@ -127,5 +128,47 @@ async fn signatures_follow_their_revision<S: MetadataStore>(
     check(
         listed.len() == 2 && known.count() == 1,
         "each signature is listed once, with its key when that is registered",
+    )
+}
+
+/// Looks at the revision that the signature checks made: a short id finds it, and its files name
+/// the SHA-256 that was recorded for them.
+async fn revisions_are_found_by_prefix<S: MetadataStore>(store: &S) -> Result<(), String> {
+    let repo = store
+        .get_repo("signer", "signed")
+        .await
+        .map_err(ctx("get the signed repository"))?
+        .ok_or("the signed repository is missing")?
+        .id;
+    let revision = store
+        .get_ref(repo, MAIN)
+        .await
+        .map_err(ctx("read the head"))?
+        .ok_or("the head is missing")?;
+    let hex = revision.hex();
+    let odd = format!("{}%", &hex[..39]);
+    for (text, found) in [
+        (&hex[..40], true),
+        (hex.as_str(), true),
+        (&hex[..39], false),
+        (odd.as_str(), false),
+        (&"0".repeat(40), false),
+    ] {
+        let got = store
+            .revision_by_prefix(repo, text)
+            .await
+            .map_err(ctx("find a revision by prefix"))?;
+        check(
+            got == found.then_some(revision),
+            "at least 40 digits find a revision, and nothing else does",
+        )?;
+    }
+    let sums = store
+        .revision_sha256s(repo, revision)
+        .await
+        .map_err(ctx("read the SHA-256 digests"))?;
+    check(
+        sums.get(&Digest::blake3_of(b"signed bytes")) == Some(&Digest::sha256_of(b"signed bytes")),
+        "files name their SHA-256",
     )
 }

@@ -14,6 +14,7 @@ use kipu_web::notices::SiteNotices;
 use serde::Deserialize;
 
 use crate::database_settings::{resolve_database, DatabaseConfig, DATABASE_FILE};
+use crate::oidc_settings::{resolve_oidc, OidcConfig, RawOidc};
 use crate::policy_settings::{resolve_notices, resolve_retention, RawNotices, RetentionConfig};
 use crate::s3_settings::{S3Settings, SettingsError};
 
@@ -47,6 +48,8 @@ pub struct Config {
     pub retention: RetentionConfig,
     /// Links and contacts shown in the page footers.
     pub notices: SiteNotices,
+    /// Sign-in through an external service, when configured.
+    pub oidc: Option<OidcConfig>,
 }
 
 /// The `[gc]` table: when garbage collection may remove what is unused.
@@ -211,6 +214,14 @@ pub enum ConfigError {
         /// The addresses that are accepted.
         rule: &'static str,
     },
+    /// An `[oidc]` value cannot be used. The value is not shown, because it may be a secret.
+    #[error("oidc.{key} must be {rule}")]
+    Oidc {
+        /// Key within `[oidc]`.
+        key: &'static str,
+        /// The values that are accepted.
+        rule: &'static str,
+    },
 }
 
 impl Config {
@@ -229,6 +240,7 @@ impl Config {
             gc: GcConfig::default(),
             retention: RetentionConfig::default(),
             notices: SiteNotices::default(),
+            oidc: None,
             data_dir,
         }
     }
@@ -300,6 +312,7 @@ struct RawConfig {
     gc: GcConfig,
     retention: RetentionConfig,
     notices: RawNotices,
+    oidc: Option<RawOidc>,
 }
 
 /// Raw `[server]` table.
@@ -355,6 +368,7 @@ impl RawConfig {
         let gc = resolve_gc(self.gc)?;
         let retention = resolve_retention(self.retention)?;
         let notices = resolve_notices(self.notices)?;
+        let oidc = self.oidc.map(resolve_oidc).transpose()?;
         Ok(Config {
             data_dir,
             server: ServerConfig { listen, base_url },
@@ -365,6 +379,7 @@ impl RawConfig {
             gc,
             retention,
             notices,
+            oidc,
         })
     }
 }

@@ -5,6 +5,7 @@
 mod admin;
 mod backup;
 mod gc;
+mod identities;
 mod jobs;
 mod lifecycle;
 mod locations;

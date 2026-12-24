@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Queries for repository listing, blobs, revisions, references and upload sessions.
 
+use std::collections::HashMap;
+
 use kipu_core::{Algorithm, Digest, EntityId, IdKind};
 use sqlx::Row;
 
@@ -24,6 +26,14 @@ const GET_REVISION: &str = "SELECT id, manifest_bytes, author_id, created_at \
      FROM revisions WHERE repo_id = $1 AND id = $2";
 const LIST_ENTRIES: &str = "SELECT path, blake3, size, mode FROM revision_entries \
      WHERE repo_id = $1 AND revision_id = $2 ORDER BY path";
+// Ids are `blake3:` and lowercase hexadecimal digits, so `g` sorts after every digit.
+const REVISION_BY_PREFIX: &str = "SELECT id FROM revisions WHERE repo_id = $1 \
+     AND id >= 'blake3:' || $2 AND id < 'blake3:' || $2 || 'g' ORDER BY id LIMIT 2";
+const REVISION_SHA256S: &str = "SELECT DISTINCT b.blake3, b.sha256 FROM revision_entries e \
+     JOIN blobs b ON b.blake3 = e.blake3 \
+     WHERE e.repo_id = $1 AND e.revision_id = $2 AND b.sha256 IS NOT NULL";
+/// Fewest digits that name a revision.
+const MIN_PREFIX: usize = 40;
 const REVISION_TOTALS: &str =
     "SELECT COUNT(*), CAST(COALESCE(SUM(size), 0) AS BIGINT) FROM revision_entries \
      WHERE repo_id = $1 AND revision_id = $2";
@@ -130,6 +140,52 @@ pub(crate) async fn list_entries(
         .fetch_all(pool)
         .await?;
     rows.iter().map(entry_from_row).collect()
+}
+
+/// The one revision whose id starts with the digits `hex`.
+pub(crate) async fn revision_by_prefix(
+    pool: &Pool,
+    repo_id: EntityId,
+    hex: &str,
+) -> Result<Option<Digest>> {
+    let digits = hex
+        .bytes()
+        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if hex.len() < MIN_PREFIX || !digits {
+        return Ok(None);
+    }
+    let ids: Vec<String> = sqlx::query_scalar(REVISION_BY_PREFIX)
+        .bind(repo_id.to_string())
+        .bind(hex)
+        .fetch_all(pool)
+        .await?;
+    match ids.as_slice() {
+        [id] => stored(id, "revision id").map(Some),
+        _ => Ok(None),
+    }
+}
+
+/// The recorded SHA-256 of the files of a revision, by BLAKE3 digest.
+pub(crate) async fn revision_sha256s(
+    pool: &Pool,
+    repo_id: EntityId,
+    revision: Digest,
+) -> Result<HashMap<Digest, Digest>> {
+    let rows = sqlx::query(REVISION_SHA256S)
+        .bind(repo_id.to_string())
+        .bind(revision.to_string())
+        .fetch_all(pool)
+        .await?;
+    rows.iter()
+        .map(|row| {
+            let blake3: String = row.try_get("blake3")?;
+            let sha256: String = row.try_get("sha256")?;
+            Ok((
+                hex_digest(Algorithm::Blake3, &blake3)?,
+                hex_digest(Algorithm::Sha256, &sha256)?,
+            ))
+        })
+        .collect()
 }
 
 fn entry_from_row(row: &DbRow) -> Result<EntryRow> {
