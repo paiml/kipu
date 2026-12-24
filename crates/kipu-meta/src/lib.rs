@@ -16,7 +16,9 @@ mod conformance_lifecycle;
 mod conformance_locations;
 mod conformance_moves;
 mod conformance_orgs;
+mod conformance_privacy;
 mod conformance_search;
+mod conformance_signing;
 mod conformance_teams;
 mod conformance_transfer;
 mod lifecycle;
@@ -24,7 +26,9 @@ mod maintenance;
 mod orgs;
 #[allow(clippy::duplicate_mod)] // Both stores compile the statements in `sql`.
 pub mod postgres;
+mod privacy;
 mod search;
+mod signing;
 #[allow(clippy::duplicate_mod)] // Both stores compile the statements in `sql`.
 pub mod sqlite;
 mod teams;
@@ -48,10 +52,15 @@ pub use orgs::{
     OrgStore,
 };
 pub use postgres::PgStore;
+pub use privacy::{
+    AuthoredRevision, EraseBlocker, EraseOutcome, OwnedRepo, PersonalData, PrivacyStore,
+    SessionInfo, PSEUDONYM_PREFIX,
+};
 pub use search::{
     index_text, words, Audience, FoundHead, FoundModel, ModelCounts, ModelFilter, ModelIndex,
     ModelPage, ModelSort, ModelStart, SearchStore, MAX_INDEX_TEXT,
 };
+pub use signing::{KeyOwner, NewSignature, SigningKey, SigningStore, StoredSignature};
 pub use sqlite::SqliteStore;
 pub use teams::{AccountGrants, RepoGrant, Subject, Team, TeamStore};
 pub use transfer::{NewUpload, RefRecord, RevisionRecord, Upload, UploadState};
@@ -285,6 +294,8 @@ pub struct CommitRequest {
     pub created_at: String,
     /// Files of the revision; every blob must already be stored.
     pub entries: Vec<EntryRow>,
+    /// Signatures over the revision id, already checked by the caller.
+    pub signatures: Vec<NewSignature>,
 }
 
 /// Input for [`MetadataStore::create_session`].
@@ -409,7 +420,7 @@ pub enum AdminChange {
 /// Control-plane storage: settings, accounts, repositories, revisions, refs and audit.
 #[async_trait]
 pub trait MetadataStore:
-    OrgStore + TeamStore + MaintenanceStore + SearchStore + BackupStore
+    OrgStore + TeamStore + MaintenanceStore + SearchStore + BackupStore + SigningStore + PrivacyStore
 {
     /// Apply every pending schema migration. Safe to call repeatedly.
     async fn migrate(&self) -> Result<()>;
@@ -517,7 +528,8 @@ pub trait MetadataStore:
     async fn commit_revision(&self, req: CommitRequest) -> Result<Option<Digest>>;
     /// The revision a reference points at, if the reference exists.
     async fn get_ref(&self, repo_id: EntityId, name: &str) -> Result<Option<Digest>>;
-    /// Append an audit event. Events are never updated or deleted.
+    /// Append an audit event. Events are never updated, and are deleted only by
+    /// [`PrivacyStore::delete_audit_before`].
     async fn append_audit(&self, event: AuditEvent) -> Result<()>;
     /// The most recent audit events, newest first.
     async fn list_audit(&self, limit: u32) -> Result<Vec<AuditEvent>>;

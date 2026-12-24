@@ -60,9 +60,4 @@ pub(crate) const EXTRA_ROWS: &[&str] = &[
      SELECT o.id, a.id, 'member', a.id, '2026-12-15T10:11:00Z' FROM orgs o CROSS JOIN accounts a LIMIT 1",
     "INSERT INTO redirects (old_namespace, old_name, repo_id, created_at) \
      SELECT 'old-namespace', 'old-name', id, '2026-12-15T10:11:00Z' FROM repos LIMIT 1",
-    "INSERT INTO signing_keys (id, owner_kind, owner_id, alg, public_key, fingerprint, created_at) \
-     SELECT 'key_0001', 'account', id, 'ed25519', 'AAAA', 'SHA256:fixture', '2026-12-15T10:11:00Z' \
-     FROM accounts LIMIT 1",
-    "INSERT INTO signatures (repo_id, revision_id, key_id, alg, sig, state) \
-     SELECT repo_id, id, 'key_0001', 'ed25519', 'c2ln', 'unknown_key' FROM revisions LIMIT 1",
 ];

@@ -12,7 +12,7 @@ const LIST_ACCOUNTS: &str = "SELECT id, handle, display_name, email, password_ha
      instance_admin, state, created_at FROM accounts ORDER BY handle LIMIT $1";
 const ADMIN_FLAG: &str = "SELECT instance_admin FROM accounts WHERE id = $1";
 // Only an account that can sign in counts: a suspended administrator is not a spare.
-const COUNT_ADMINS: &str =
+pub(super) const COUNT_ADMINS: &str =
     "SELECT COUNT(*) FROM accounts WHERE instance_admin = 1 AND state = 'active'";
 const SET_ADMIN: &str = "UPDATE accounts SET instance_admin = $1 WHERE id = $2";
 const COUNT_ACCOUNTS: &str = "SELECT COUNT(*) FROM accounts";

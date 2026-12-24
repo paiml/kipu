@@ -5,7 +5,7 @@ use kipu_core::{Algorithm, Digest, EntityId, Visibility};
 use sqlx::Row;
 
 use super::store::{classify, repo_from_row};
-use super::{begin_write, write_one, Pool};
+use super::{begin_write, write_one, Conn, Pool};
 use crate::lifecycle::Tombstone;
 use crate::validate::require_algorithm;
 use crate::{MetaError, Repo, RepoState, Result};
@@ -131,17 +131,25 @@ pub(crate) async fn list_repos_in_state(
 /// Blob rows stay: other repositories may share them, and garbage collection decides.
 pub(crate) async fn delete_repo_rows(pool: &Pool, repo_id: EntityId) -> Result<bool> {
     let mut tx = begin_write(pool).await?;
-    let id = repo_id.to_string();
-    for statement in REPO_CHILDREN {
-        sqlx::query(statement).bind(&id).execute(&mut *tx).await?;
-    }
-    let done = sqlx::query(DELETE_REPO).bind(&id).execute(&mut *tx).await?;
-    if done.rows_affected() == 1 {
+    if delete_repo_in(&mut tx, &repo_id.to_string()).await? == 1 {
         tx.commit().await?;
         return Ok(true);
     }
     tx.rollback().await?;
     Ok(false)
+}
+
+/// The statements of [`delete_repo_rows`]. Returns 0 when the repository is not soft-deleted, and
+/// then the caller must roll back.
+pub(super) async fn delete_repo_in(conn: &mut Conn, id: &str) -> Result<u64> {
+    for statement in REPO_CHILDREN {
+        sqlx::query(statement).bind(id).execute(&mut *conn).await?;
+    }
+    let done = sqlx::query(DELETE_REPO)
+        .bind(id)
+        .execute(&mut *conn)
+        .await?;
+    Ok(done.rows_affected())
 }
 
 /// `(namespace, name)` of every repository whose revisions list the blob.

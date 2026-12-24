@@ -12,11 +12,13 @@ pub mod names;
 pub mod org_access;
 pub mod path;
 pub mod role;
+pub mod signing;
 pub mod timestamp;
 pub mod urls;
 pub mod wire;
 pub mod wire_card;
 pub mod wire_jobs;
+pub mod wire_keys;
 pub mod wire_orgs;
 
 pub use digest::{Algorithm, Digest};

@@ -164,7 +164,7 @@ async fn pending_migrations_on_a_new_database_change_nothing() {
         .into_iter()
         .map(|(version, _)| version)
         .collect();
-    assert_eq!(pending, vec![6, 7, 8]);
+    assert_eq!(pending, vec![6, 7, 8, 9]);
     let tables: i64 = sqlx::query_scalar(
         "SELECT CAST(COUNT(*) AS BIGINT) FROM information_schema.tables WHERE table_schema = current_schema()",
     )

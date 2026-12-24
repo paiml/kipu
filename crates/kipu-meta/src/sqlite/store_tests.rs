@@ -59,6 +59,7 @@ async fn seeded_revision(store: &SqliteStore) -> EntityId {
             author: owner.id,
             created_at: "2026-12-15T10:11:00Z".to_owned(),
             entries: vec![],
+            signatures: Vec::new(),
         })
         .await
         .expect("commit");

@@ -485,6 +485,7 @@ async fn profile_round_trip<S: MetadataStore>(store: &S) -> Result<(), String> {
         website_visibility: FieldVisibility::Public,
         members_visibility: FieldVisibility::Public,
         allow_member_repo_create: true,
+        require_signatures: true,
     };
     let changed = store
         .update_org(made.id, profile.clone())

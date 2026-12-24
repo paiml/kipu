@@ -209,6 +209,7 @@ async fn commit_without_index(fx: &Fixture, who: EntityId, name: &str, files: &[
         author: who,
         created_at: m.created_at.clone(),
         entries,
+        signatures: Vec::new(),
     };
     fx.state.meta.commit_revision(request).await.unwrap();
 }

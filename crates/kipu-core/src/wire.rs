@@ -213,7 +213,8 @@ pub struct CommitBody {
     /// Commit message for a `changes` commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// Detached signatures over the revision id. Not accepted yet.
+    /// Detached signatures over the revision id. A `changes` commit has none, because its id is not
+    /// known to the client.
     #[serde(default)]
     pub signatures: Vec<Signature>,
 }

@@ -109,6 +109,7 @@ mod tests {
             author: EntityId::generate(IdKind::Account),
             created_at: "2026-12-15T10:11:00Z".to_owned(),
             entries,
+            signatures: Vec::new(),
         }
     }
 

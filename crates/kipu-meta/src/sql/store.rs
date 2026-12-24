@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use kipu_core::{Algorithm, Digest, EntityId, IdKind, Visibility};
 use sqlx::Row;
 
+use super::signing::put_signatures;
 use super::{admin, lifecycle, locations, transfer};
 use super::{begin_write, write_one, Conn, Db, DbRow, Pool, Store};
 use crate::validate::{fold_handle, require_algorithm, require_repo_name, validate_commit};
@@ -56,11 +57,13 @@ const INSERT_AUDIT: &str =
     "INSERT INTO audit_events (at, actor, action, target, detail, ip) VALUES ($1, $2, $3, $4, $5, $6)";
 const LIST_AUDIT: &str = "SELECT at, actor, action, target, detail, ip \
      FROM audit_events ORDER BY id DESC LIMIT $1";
-const ACCOUNT_BY_ID: &str =
+pub(super) const ACCOUNT_BY_ID: &str =
     "SELECT id, handle, display_name, email, password_hash, instance_admin, \
      state, created_at FROM accounts WHERE id = $1";
-const UPDATE_PROFILE: &str = "UPDATE accounts SET display_name = $1, email = $2 WHERE id = $3";
-const UPDATE_PASSWORD: &str = "UPDATE accounts SET password_hash = $1 WHERE id = $2";
+const UPDATE_PROFILE: &str = "UPDATE accounts SET display_name = $1, email = $2 \
+     WHERE id = $3 AND state <> 'erased'";
+const UPDATE_PASSWORD: &str = "UPDATE accounts SET password_hash = $1 \
+     WHERE id = $2 AND state <> 'erased'";
 const INSERT_SESSION: &str =
     "INSERT INTO sessions (id, account_id, ip, user_agent, created_at, expires_at) \
      VALUES ($1, $2, $3, $4, $5, $6)";
@@ -396,6 +399,7 @@ impl MetadataStore for Store {
         validate_commit(&req)?;
         let mut tx = begin_write(&self.pool).await?;
         write_revision(&mut tx, &req).await?;
+        put_signatures(&mut tx, req.repo_id, req.revision_id, &req.signatures).await?;
         move_ref(&mut tx, &req).await?;
         tx.commit().await?;
         Ok(req.expected_head)
@@ -587,7 +591,7 @@ pub(crate) fn repo_from_row(row: &DbRow) -> Result<Repo> {
     })
 }
 
-fn audit_from_row(row: &DbRow) -> Result<AuditEvent> {
+pub(super) fn audit_from_row(row: &DbRow) -> Result<AuditEvent> {
     Ok(AuditEvent {
         at: row.try_get("at")?,
         actor: row.try_get("actor")?,

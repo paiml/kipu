@@ -196,6 +196,7 @@ async fn publish(
         author: principal.account.id,
         created_at: prepared.manifest.created_at.clone(),
         entries: entry_rows(&prepared.manifest),
+        signatures: Vec::new(),
     };
     match state.meta.commit_revision(request).await {
         Ok(previous) => {

@@ -20,16 +20,17 @@ use crate::Result;
 
 const ORG_COLUMNS: &str = "o.id, o.namespace, o.display_name, o.display_name_visibility, \
      o.description, o.description_visibility, o.website, o.website_visibility, \
-     o.members_visibility, o.allow_member_repo_create, o.created_at";
+     o.members_visibility, o.allow_member_repo_create, o.require_signatures, \
+     o.created_at";
 const INSERT_NAMESPACE: &str =
     "INSERT INTO namespaces (handle, kind, owner_id) VALUES ($1, 'org', $2)";
 const INSERT_ORG: &str = "INSERT INTO orgs \
      (id, namespace, display_name, display_name_visibility, description, description_visibility, \
-     website, website_visibility, members_visibility, allow_member_repo_create, created_at) \
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)";
+     website, website_visibility, members_visibility, allow_member_repo_create, require_signatures, \
+     created_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)";
 const UPDATE_ORG: &str = "UPDATE orgs SET display_name = $1, display_name_visibility = $2, \
      description = $3, description_visibility = $4, website = $5, website_visibility = $6, \
-     members_visibility = $7, allow_member_repo_create = $8 WHERE id = $9";
+     members_visibility = $7, allow_member_repo_create = $8, require_signatures = $9 WHERE id = $10";
 const ORG_HANDLE_OF_ID: &str = "SELECT namespace FROM orgs WHERE id = $1";
 const COUNT_REPOS_IN: &str = "SELECT COUNT(*) FROM repos WHERE namespace = $1";
 const MEMBER_ROLE: &str = "SELECT role FROM memberships WHERE org_id = $1 AND account_id = $2";
@@ -68,16 +69,18 @@ const DELETE_TEAM_MEMBERS_OF_ORG: &str = "DELETE FROM team_members WHERE team_id
 const DELETE_TEAMS_OF_ORG: &str = "DELETE FROM teams WHERE org_id = $1";
 const DELETE_INVITATIONS_OF_ORG: &str = "DELETE FROM org_invitations WHERE org_id = $1";
 const DELETE_MEMBERSHIPS_OF_ORG: &str = "DELETE FROM memberships WHERE org_id = $1";
+const DELETE_KEYS_OF_ORG: &str = "DELETE FROM signing_keys WHERE owner_id = $1";
 const DELETE_ORG: &str = "DELETE FROM orgs WHERE id = $1";
 const DELETE_NAMESPACE: &str = "DELETE FROM namespaces WHERE handle = $1";
 
 /// Statements that clear an organization's rows, in the order that satisfies the foreign keys.
-const ORG_CHILDREN: [&str; 5] = [
+const ORG_CHILDREN: [&str; 6] = [
     DELETE_TEAM_GRANTS_OF_ORG,
     DELETE_TEAM_MEMBERS_OF_ORG,
     DELETE_TEAMS_OF_ORG,
     DELETE_INVITATIONS_OF_ORG,
     DELETE_MEMBERSHIPS_OF_ORG,
+    DELETE_KEYS_OF_ORG,
 ];
 
 /// `SELECT` of an organization's columns, followed by `tail`.
@@ -85,7 +88,7 @@ fn org_select(tail: &str) -> String {
     format!("SELECT {ORG_COLUMNS} FROM orgs o {tail}")
 }
 
-/// Bind the eight profile values in the order the organization statements name them.
+/// Bind the nine profile values in the order the organization statements name them.
 fn bind_profile<'q>(
     query: Query<'q, Db, DbArguments>,
     profile: &'q OrgProfile,
@@ -99,6 +102,7 @@ fn bind_profile<'q>(
         .bind(profile.website_visibility.as_str())
         .bind(profile.members_visibility.as_str())
         .bind(i64::from(profile.allow_member_repo_create))
+        .bind(i64::from(profile.require_signatures))
 }
 
 fn visibility(text: &str) -> Result<FieldVisibility> {
@@ -108,6 +112,7 @@ fn visibility(text: &str) -> Result<FieldVisibility> {
 fn org_from_row(row: &DbRow) -> Result<Org> {
     let id: String = row.try_get("id")?;
     let allow: i64 = row.try_get("allow_member_repo_create")?;
+    let signed: i64 = row.try_get("require_signatures")?;
     Ok(Org {
         id: stored(&id, "organization id")?,
         handle: row.try_get("namespace")?,
@@ -124,6 +129,7 @@ fn org_from_row(row: &DbRow) -> Result<Org> {
             website_visibility: visibility(&row.try_get::<String, _>("website_visibility")?)?,
             members_visibility: visibility(&row.try_get::<String, _>("members_visibility")?)?,
             allow_member_repo_create: allow != 0,
+            require_signatures: signed != 0,
         },
         created_at: row.try_get("created_at")?,
     })

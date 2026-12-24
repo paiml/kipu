@@ -13,6 +13,7 @@ authors.workspace = true
 workspace = true
 
 [dependencies]
+tokio.workspace = true
 ammonia.workspace = true
 pulldown-cmark.workspace = true
 kipu-core.workspace = true

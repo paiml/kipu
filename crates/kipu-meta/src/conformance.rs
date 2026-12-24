@@ -45,6 +45,8 @@ pub async fn run_conformance<S: MetadataStore + 'static>(store: Arc<S>) -> Resul
 async fn run_whole_store_checks<S: MetadataStore>(store: &S) -> Result<(), String> {
     crate::conformance_jobs::run(store).await?;
     crate::conformance_search::run(store).await?;
+    crate::conformance_signing::run(store).await?;
+    crate::conformance_privacy::run(store).await?;
     crate::conformance_moves::run(store).await?;
     crate::conformance_gc::run(store).await?;
     crate::conformance_backup::run(store).await
@@ -938,6 +940,7 @@ pub(crate) fn request(
         author,
         created_at: CREATED_AT.to_owned(),
         entries,
+        signatures: Vec::new(),
     }
 }
 
