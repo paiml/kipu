@@ -14,7 +14,10 @@ use crate::auth_tests::{
     account_id, form_request, get_with, session_value_of, set_cookie_lines, sign_in,
 };
 use crate::browser_tests::{browser, page, post_form, post_with_csrf, Browser};
+use crate::oidc_settings::NewPeople;
+use crate::privacy_pages::is_recent;
 use crate::session;
+use crate::settings_tests::{self as settings, linked_browser};
 use crate::tests::{complete_setup, fixture, send, text_of, Fixture, HTML, PASSWORD};
 use crate::transfer_tests::{api, call};
 
@@ -357,4 +360,49 @@ async fn account_id_exists(fx: &Fixture, handle: &str) -> bool {
         .await
         .unwrap()
         .is_some()
+}
+
+/// The path of the erase form.
+const ERASE_PATH: &str = "/settings/privacy/erase";
+
+#[tokio::test]
+async fn an_account_without_a_password_erases_with_its_handle_alone() {
+    let (fx, _service) = settings::fixture_with_service(NewPeople::Existing).await;
+    complete_setup(&fx, "ada", PASSWORD).await;
+    let linus = linked_browser(&fx, "linus").await;
+    let body = text_of(settings::get_page(&fx, &linus, "/settings/privacy").await).await;
+    assert!(!body.contains("current_password"), "{body}");
+    let wrong = settings::post(&fx, &linus, ERASE_PATH, &[("confirm_handle", "someone")]).await;
+    assert_eq!(wrong.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(account_id_exists(&fx, "linus").await);
+    let erased = settings::post(&fx, &linus, ERASE_PATH, &[("confirm_handle", "linus")]).await;
+    assert_eq!(erased.status(), StatusCode::OK);
+    assert!(!account_id_exists(&fx, "linus").await);
+}
+
+#[tokio::test]
+async fn an_account_with_a_password_still_needs_it_to_erase() {
+    let fx = fixture().await;
+    complete_setup(&fx, "ada", PASSWORD).await;
+    let tom = plain_browser(&fx).await;
+    for current in [Some(""), Some(" "), None] {
+        let mut fields = vec![("confirm_handle", "tom")];
+        if let Some(text) = current {
+            fields.push(("current_password", text));
+        }
+        let (status, _, _) = post_form(&fx, &tom, ERASE_PATH, &fields).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{current:?}");
+    }
+    assert!(account_id_exists(&fx, "tom").await);
+}
+
+#[test]
+fn a_session_counts_as_recent_for_fifteen_minutes_and_no_longer() {
+    let now = "2026-12-24T12:00:00Z";
+    assert!(is_recent("2026-12-24T11:45:00Z", now));
+    assert!(is_recent(now, now));
+    assert!(!is_recent("2026-12-24T11:44:59Z", now));
+    assert!(!is_recent("2026-12-24T12:00:01Z", now));
+    assert!(!is_recent("garbage", now));
+    assert!(!is_recent("", now));
 }

@@ -17,8 +17,8 @@ use kipu_core::EntityId;
 use kipu_meta::{Account, MetaError, NewAccount};
 use kipu_web::account::FormNotice;
 use kipu_web::admin::{
-    audit_page, overview_page, users_page, AuditRow, NewUserValues, RetentionView, StatsView,
-    UserRow,
+    audit_page, overview_page, users_page, AuditRow, ExternalSignInView, NewUserValues,
+    RetentionView, StatsView, UserRow,
 };
 use kipu_web::dates::human_date;
 use serde::Deserialize;
@@ -30,6 +30,7 @@ use crate::auth::{Auth, Principal};
 use crate::config::Config;
 use crate::csrf;
 use crate::http::{html_with_optional_cookie, respond_problem, see_other_with_cookies};
+use crate::oidc_settings::NewPeople;
 use crate::problem::ProblemKind;
 use crate::settings::{
     audit, browser_principal, field_pairs, hash_in_background, internal_failure, no_store,
@@ -110,8 +111,24 @@ pub(crate) async fn overview(
     };
     let (csrf, set_cookie) = csrf::csrf_for_page(&headers);
     let retention = retention_view(&state.config);
-    let html = overview_page(&principal.viewer(&csrf), &view, &retention).into_string();
+    let external = external_sign_in(&state.config);
+    let html = overview_page(
+        &principal.viewer(&csrf),
+        &view,
+        &retention,
+        external.as_ref(),
+    )
+    .into_string();
     html_with_optional_cookie(StatusCode::OK, html, set_cookie)
+}
+
+/// The external sign-in service of the overview, when `[oidc]` is configured.
+fn external_sign_in(config: &Config) -> Option<ExternalSignInView<'_>> {
+    config.oidc.as_ref().map(|oidc| ExternalSignInView {
+        name: &oidc.name,
+        issuer: &oidc.issuer,
+        creates_accounts: oidc.accounts == NewPeople::Create,
+    })
 }
 
 /// The retention and notice values of the overview panel, read from the configuration.

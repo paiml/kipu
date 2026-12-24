@@ -61,7 +61,8 @@ pub fn clear_cookie(secure: bool) -> String {
     )
 }
 
-fn secure_suffix(secure: bool) -> &'static str {
+/// The `Secure` attribute of a Set-Cookie value, or nothing on an address without TLS.
+pub(crate) fn secure_suffix(secure: bool) -> &'static str {
     if secure {
         "; Secure"
     } else {

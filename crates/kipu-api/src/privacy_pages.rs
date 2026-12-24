@@ -10,7 +10,8 @@ use axum::middleware::from_fn;
 use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Extension, Router};
-use kipu_meta::{EraseBlocker, EraseOutcome};
+use kipu_core::timestamp;
+use kipu_meta::{EraseBlocker, EraseOutcome, MetaError};
 use kipu_web::account::FormNotice;
 use kipu_web::privacy::{erased_page, privacy_page, Blocker, EraseForm};
 
@@ -39,6 +40,10 @@ const PASSWORD_FIELD: &str = "current_password";
 const HANDLE_FIELD: &str = "confirm_handle";
 /// Field name for banner messages that match no field.
 const BANNER: &str = "erase";
+/// Shown when an account without a password asks to erase itself with an old session.
+const SIGN_IN_AGAIN: &str = "Sign in again first, then delete the account.";
+/// How old a session may be, in seconds, and still erase an account that has no password.
+const RECENT_SIGN_IN_SECONDS: i64 = 15 * 60;
 
 /// The personal data routes.
 pub(crate) fn routes() -> Router<AppState> {
@@ -106,7 +111,11 @@ async fn erase_submit(post: BrowserPost) -> Response {
     if !blockers.is_empty() {
         return blocked_response(&principal, &headers, &blockers);
     }
-    let errors = form_errors(&state, &principal, &fields, &key, now).await;
+    let errors = match form_errors(&state, &principal, &headers, &fields, (key.as_str(), now)).await
+    {
+        Ok(errors) => errors,
+        Err(err) => return store_failure(&state, &uri, &headers, &err),
+    };
     if !errors.is_empty() {
         let shown = Shown {
             blockers: &[],
@@ -129,26 +138,62 @@ async fn erase_submit(post: BrowserPost) -> Response {
     }
 }
 
-/// The field errors of the erase form: a wrong password, and a typed handle that is not the
-/// account's handle. The handle is compared ignoring case.
+/// The field errors of the erase form. An account with a password must give the current one; an
+/// account without a password must have signed in within the last 15 minutes. Either way the typed
+/// handle must be the account's handle, compared ignoring case.
 async fn form_errors(
     state: &AppState,
     principal: &Principal,
+    headers: &HeaderMap,
     fields: &Fields,
-    key: &str,
-    now: u64,
-) -> Vec<(&'static str, &'static str)> {
-    let password = fields.get(PASSWORD_FIELD).unwrap_or_default();
+    (key, now): (&str, u64),
+) -> Result<Vec<(&'static str, &'static str)>, MetaError> {
+    let mut errors = if principal.account.password_hash.is_empty() {
+        recent_sign_in_errors(state, headers).await?
+    } else {
+        let password = fields.get(PASSWORD_FIELD).unwrap_or_default();
+        check_current(state, principal, key, now, password)
+            .await
+            .iter()
+            .map(|error| (error.field, error.message))
+            .collect()
+    };
     let typed = fields.get(HANDLE_FIELD).unwrap_or_default();
-    let mut errors: Vec<_> = check_current(state, principal, key, now, password)
-        .await
-        .iter()
-        .map(|error| (error.field, error.message))
-        .collect();
     if !typed.trim().eq_ignore_ascii_case(&principal.account.handle) {
         errors.push((HANDLE_FIELD, HANDLE_MISMATCH));
     }
-    errors
+    Ok(errors)
+}
+
+/// The error for an account without a password unless the session of this request was made in
+/// the last 15 minutes. A request without a live session gets the same error.
+async fn recent_sign_in_errors(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<Vec<(&'static str, &'static str)>, MetaError> {
+    let now = timestamp::now_rfc3339();
+    let Some(value) = session::from_headers(headers) else {
+        return Ok(vec![(BANNER, SIGN_IN_AGAIN)]);
+    };
+    let live = state
+        .meta
+        .get_live_session(&session::hash_cookie_value(&value), &now)
+        .await?;
+    let recent = live.is_some_and(|stored| is_recent(&stored.created_at, &now));
+    Ok(if recent {
+        Vec::new()
+    } else {
+        vec![(BANNER, SIGN_IN_AGAIN)]
+    })
+}
+
+/// Whether a session made at `created_at` is at most 15 minutes old at `now`. Both are canonical
+/// UTC timestamps. A session made after `now`, or one whose time cannot be read, is not recent.
+#[must_use]
+pub(crate) fn is_recent(created_at: &str, now: &str) -> bool {
+    created_at <= now
+        && session::plus_seconds(created_at, RECENT_SIGN_IN_SECONDS)
+            .is_some_and(|limit| limit.as_str() >= now)
 }
 
 /// What the page shows beyond its frame.
@@ -170,6 +215,7 @@ impl Shown<'_> {
                 success: None,
                 errors: self.errors,
             },
+            no_password: false,
         }
     }
 }
@@ -199,7 +245,9 @@ fn own_response(
     let (csrf, set_cookie) = csrf::csrf_for_page(headers);
     let viewer = principal.viewer(&csrf);
     let views = blocker_views(shown.blockers);
-    let html = privacy_page(&viewer, &shown.form(&views)).into_string();
+    let mut form = shown.form(&views);
+    form.no_password = principal.account.password_hash.is_empty();
+    let html = privacy_page(&viewer, &form).into_string();
     html_with_optional_cookie(status, html, set_cookie)
 }
 

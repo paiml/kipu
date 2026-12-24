@@ -20,6 +20,7 @@ use crate::config::{Config, StorageKind};
 use crate::csrf::constant_eq;
 use crate::database_settings::{DatabaseConfig, PostgresSettings};
 use crate::error::ServeError;
+use crate::oidc_pages::ExternalSignIn;
 use crate::repo_auth::Refusal;
 use crate::setup::{self, PreparedToken};
 use crate::throttle::LoginThrottle;
@@ -43,12 +44,15 @@ pub struct AppState {
     pub throttle: Arc<LoginThrottle>,
     /// Header and metadata of `.apr` files already read, by blob digest.
     pub(crate) apr_cache: Arc<AprCache>,
+    /// The external sign-in service, when `[oidc]` is configured.
+    pub(crate) external: Option<Arc<ExternalSignIn>>,
 }
 
 impl AppState {
     /// Open the stores, migrate the database, run the configured bootstrap or create the setup
     /// token, and return the state the router needs.
     pub async fn open(config: Config) -> Result<Self, ServeError> {
+        let external = ExternalSignIn::open(&config)?.map(Arc::new);
         fs::create_dir_all(&config.data_dir)?;
         let meta = connect_store(&config).await?;
         claim_database(meta.as_ref()).await?;
@@ -67,6 +71,7 @@ impl AppState {
             setup: Arc::new(SetupGate::new(token)),
             throttle: Arc::new(LoginThrottle::new()),
             apr_cache: Arc::new(AprCache::default()),
+            external,
         })
     }
 }

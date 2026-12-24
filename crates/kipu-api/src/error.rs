@@ -49,4 +49,12 @@ pub enum ServeError {
     /// A file or the listener could not be used.
     #[error("I/O: {0}")]
     Io(#[from] io::Error),
+    /// A value of the `[oidc]` table could not be read at startup. The value is never shown.
+    #[error("oidc.{key} cannot be used: {reason}")]
+    Oidc {
+        /// Key within `[oidc]`.
+        key: &'static str,
+        /// What went wrong, without the value.
+        reason: String,
+    },
 }

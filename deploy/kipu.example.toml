@@ -5,7 +5,7 @@
 # from there; the container image expects it mounted at the same path (Dockerfile).
 #
 # Status: `kipu serve` reads data_dir, [server], [database], [limits], [gc], [retention],
-# [notices] and [storage.<name>] with kind = "local" or "s3". [bootstrap]
+# [notices], [oidc] and [storage.<name>] with kind = "local" or "s3". [bootstrap]
 # is read at startup and does what `kipu admin bootstrap` does.
 
 # Runtime state directory. The first-run unlock token is written to
@@ -105,6 +105,26 @@ root = "/var/lib/kipu"
 # [storage.nas]
 # kind = "local"
 # root = "/mnt/models/kipu"
+
+# Sign-in with an OpenID Connect service. Register {base_url}/login/oidc/callback there.
+# [oidc]
+# The address the service calls itself by, compared exactly.
+# issuer = "https://id.example.org/realms/acme"
+# client_id = "kipu"
+# Required: env:NAME for an environment variable, or file:/absolute/path.
+# client_secret = "file:/run/secrets/kipu-oidc"
+# Name on the sign-in button. Default "single sign-on".
+# name = "Acme SSO"
+# "existing" (default) lets in only people who linked their account; "create" makes accounts.
+# accounts = "existing"
+# Default ["openid", "profile", "email"].
+# scopes = ["openid", "profile", "email", "groups"]
+# The claim that lists a person's groups. A dot reaches into an object: "realm_access.roles".
+# groups_claim = "groups"
+# PEM file of a private certificate authority.
+# ca_file = "/etc/kipu/id-ca.pem"
+# [oidc.groups]
+# "ML people" = "acme/research"
 
 # Skips the first-run wizard for containers and CI. The keys mirror
 # the flags of `kipu admin bootstrap`. The password is read from a file and never

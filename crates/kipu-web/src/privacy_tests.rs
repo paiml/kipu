@@ -33,8 +33,8 @@ fn no_notice() -> FormNotice<'static> {
 fn form<'a>(blockers: &'a [Blocker<'a>], notice: &FormNotice<'a>) -> EraseForm<'a> {
     EraseForm {
         blockers,
-        typed: "",
         notice: *notice,
+        ..EraseForm::default()
     }
 }
 
@@ -238,6 +238,28 @@ fn everything_a_person_typed_or_named_is_escaped() {
         assert!(!out.contains("<script>alert(1)"), "raw payload");
         assert!(out.contains(ESCAPED));
     }
+}
+
+#[test]
+fn an_account_without_a_password_erases_with_the_typed_handle_only() {
+    let no_password = EraseForm {
+        no_password: true,
+        ..EraseForm::default()
+    };
+    let out = privacy_page(&viewer(), &no_password).into_string();
+    assert_document_rules(&out);
+    let form = form_at(&out, SELF_ERASE);
+    assert!(!form.contains("type=\"password\""), "{form}");
+    assert!(!form.contains("name=\"current_password\""), "{form}");
+    assert!(form.contains("name=\"confirm_handle\""));
+    assert!(form.contains("Delete this account"));
+    assert!(!out.contains("current-password"));
+}
+
+#[test]
+fn the_stored_list_names_the_external_sign_in() {
+    let out = privacy_page(&viewer(), &form(&[], &no_notice())).into_string();
+    assert!(out.contains("<li>The external sign-in linked to your account.</li>"));
 }
 
 #[test]

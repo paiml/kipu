@@ -17,9 +17,10 @@ use crate::models::encode_segment;
 const ERASE_FIELDS: [&str; 2] = ["current_password", "confirm_handle"];
 
 /// What the registry keeps about an account, one line each.
-const STORED_DATA: [&str; 7] = [
+const STORED_DATA: [&str; 8] = [
     "Your profile: handle, display name and email address.",
     "Your password, kept only as a salted hash.",
+    "The external sign-in linked to your account.",
     "Your web sessions, with the client address and browser name they were started from.",
     "Your personal access tokens and signing keys.",
     "Your organizations, teams, invitations and roles.",
@@ -57,10 +58,14 @@ pub struct EraseForm<'a> {
     pub typed: &'a str,
     /// The messages of a refused form.
     pub notice: FormNotice<'a>,
+    /// Whether the account has no password. The erasure of such an account asks for the typed
+    /// handle only; the default asks for the password too.
+    pub no_password: bool,
 }
 
 /// Your own data page: what is stored, the download, and the erasure, which is a form only when
-/// nothing blocks it. The form asks for the current password and for the handle, typed again.
+/// nothing blocks it. The form asks for the current password, unless the account has none, and
+/// for the handle, typed again.
 #[must_use]
 pub fn privacy_page(viewer: &Viewer<'_>, form: &EraseForm<'_>) -> Markup {
     let delete = delete_section(
@@ -68,7 +73,7 @@ pub fn privacy_page(viewer: &Viewer<'_>, form: &EraseForm<'_>) -> Markup {
         viewer.csrf,
         viewer.handle,
         form,
-        true,
+        !form.no_password,
     );
     page_for(
         Some(viewer),

@@ -65,6 +65,12 @@ mod model_index;
 mod model_pages;
 mod models;
 mod moves;
+mod oidc_accounts;
+mod oidc_flow;
+mod oidc_jwt;
+mod oidc_pages;
+mod oidc_person;
+mod oidc_provider;
 mod org_fields;
 mod org_invites;
 mod org_member_pages;
@@ -132,6 +138,21 @@ mod model_index_tests;
 mod model_search_tests;
 #[cfg(test)]
 mod moves_tests;
+#[cfg(test)]
+mod oidc_accounts_tests;
+
+#[cfg(test)]
+mod oidc_attack_tests;
+#[cfg(test)]
+mod oidc_flow_tests;
+#[cfg(test)]
+mod oidc_jwt_tests;
+#[cfg(test)]
+mod oidc_mock;
+#[cfg(test)]
+mod oidc_pages_tests;
+#[cfg(test)]
+mod oidc_provider_tests;
 #[cfg(test)]
 mod operator_tests;
 #[cfg(test)]

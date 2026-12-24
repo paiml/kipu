@@ -101,6 +101,18 @@ impl Default for RetentionView<'_> {
     }
 }
 
+/// The external sign-in service, as the overview describes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExternalSignInView<'a> {
+    /// Name of the service, as the sign-in button calls it.
+    pub name: &'a str,
+    /// The address the service calls itself by. It is shown as text, without its scheme.
+    pub issuer: &'a str,
+    /// Whether people without an account get one on their first sign-in. Otherwise they are
+    /// refused and link their identity under their settings.
+    pub creates_accounts: bool,
+}
+
 /// What the new-user form holds. The password is never put back.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NewUserValues<'a> {
@@ -190,12 +202,14 @@ pub(crate) fn plural(count: u64, one: &'static str, many: &'static str) -> &'sta
     }
 }
 
-/// The overview: one tile per total, then the retention and notices panel.
+/// The overview: one tile per total, then the retention and notices panel and the external
+/// sign-in panel. `external` is `None` when no external sign-in service is configured.
 #[must_use]
 pub fn overview_page(
     viewer: &Viewer<'_>,
     stats: &StatsView,
     retention: &RetentionView<'_>,
+    external: Option<&ExternalSignInView<'_>>,
 ) -> Markup {
     let storage = human_size(stats.storage_bytes);
     let tiles = [
@@ -240,8 +254,40 @@ pub fn overview_page(
             }
         }
         (retention_panel(retention))
+        (external_panel(external))
     };
     admin_page(viewer, AdminTab::Overview, "Overview", &body)
+}
+
+/// The panel that says whether external sign-in is on, which service it uses and what happens to
+/// people without an account.
+fn external_panel(external: Option<&ExternalSignInView<'_>>) -> Markup {
+    let body = html! {
+        @if let Some(sign_in) = external {
+            p {
+                "External sign-in is on. People sign in with " (sign_in.name)
+                " at " (without_scheme(sign_in.issuer)) "."
+            }
+            p {
+                @if sign_in.creates_accounts {
+                    "People without an account get one the first time they sign in."
+                } @else {
+                    "People without an account are refused. They link their identity under Settings."
+                }
+            }
+        } @else {
+            p class="muted" { "External sign-in is off." }
+        }
+    };
+    box_panel("External sign-in", &body)
+}
+
+/// The address without its `https://` or `http://` scheme, so that the page holds no URL.
+fn without_scheme(address: &str) -> &str {
+    address
+        .strip_prefix("https://")
+        .or_else(|| address.strip_prefix("http://"))
+        .unwrap_or(address)
 }
 
 /// The read-only panel of retention and notices.

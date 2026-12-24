@@ -95,7 +95,7 @@ fn export_document(data: &PersonalData) -> Value {
     doc
 }
 
-/// The records that the account holds: sessions, tokens, keys, memberships, models, revisions
+/// The records that the account holds: sessions, tokens, keys, external sign-ins, memberships, models, revisions
 /// and audit events.
 fn holdings_document(data: &PersonalData) -> Value {
     json!({
@@ -116,6 +116,13 @@ fn holdings_document(data: &PersonalData) -> Value {
             "last_used_at": t.last_used_at,
         })),
         "signing_keys": rows(&data.keys, key_json),
+        "external_sign_ins": rows(&data.identities, |i| json!({
+            "issuer": i.issuer,
+            "subject": i.subject,
+            "label": i.label,
+            "linked_at": i.linked_at,
+            "last_used_at": i.last_used_at,
+        })),
         "organizations": rows(&data.organizations, |(org, role)| json!({
             "organization": org,
             "role": role.as_str(),

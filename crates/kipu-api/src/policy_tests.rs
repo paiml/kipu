@@ -390,6 +390,7 @@ async fn server_with_notices() -> Fixture {
             privacy_url: Some("https://example.org/privacy".to_owned()),
             terms_url: Some("https://example.org/terms".to_owned()),
             abuse_contact: Some("abuse@example.org".to_owned()),
+            sign_in_service: None,
         };
     })
     .await

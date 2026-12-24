@@ -36,6 +36,7 @@ The server reads one TOML file. The example is [deploy/kipu.example.toml](../dep
 | `[database]` | `url` and, for PostgreSQL, `password`; see [Database](#database). Defaults to the SQLite file `{data_dir}/kipu.db`. |
 | `[retention]` | How long sessions and audit events are kept; see [Personal data](#personal-data). |
 | `[notices]` | Links to a privacy notice, terms and an abuse contact; see [Personal data](#personal-data). |
+| `[oidc]` | Sign-in with an external service; see [External sign-in](#external-sign-in). |
 | `[gc]` | Garbage collection; see [Storage maintenance](#storage-maintenance). |
 | `[storage.<name>]` | A blob backend. `kind = "local"` needs `root`; for `kind = "s3"` see [S3-compatible storage](#s3-compatible-storage). A network share is a `local` backend; see [Network shares](#network-shares). When any backend is configured, one must be named `default`: new models use it unless told otherwise. |
 
@@ -145,6 +146,31 @@ kipu sign acme/bert@main --key signing.pem          # signs a revision that is a
 - Revoking a key changes how its earlier signatures are shown, and they no longer satisfy that setting. The revisions stay available.
 - `--provenance FILE` stores a JSON file in the revision that says how the model was made, for example `{"builder": "ci 4711", "base_models": ["acme/base"], "datasets": ["acme/text"]}`.
 
+### External sign-in
+
+People can sign in with an OpenID Connect service such as Keycloak, Dex, Authentik, Entra ID or Okta, next to or instead of a password. Register Kipu there as a confidential web client with the redirect address `{base_url}/login/oidc/callback`, then add:
+
+```toml
+[oidc]
+issuer = "https://id.example.org/realms/acme"   # exactly as the service writes it
+client_id = "kipu"
+client_secret = "file:/run/secrets/kipu-oidc"   # or env:NAME
+name = "Acme SSO"                               # the name on the button
+accounts = "existing"                           # or "create"
+scopes = ["openid", "profile", "email", "groups"]
+groups_claim = "groups"
+
+[oidc.groups]
+"ML people" = "acme/research"                   # group = "organization/team"
+```
+
+- **`accounts`** decides about people whose sign-in opens no account yet. With `existing`, the default, they are refused, and people with an account link the service themselves under **Linked sign-in** in the account menu. With `create`, they get an account without a password, so everybody whom the service lets through can enter.
+- **An account is never found by its email or handle.** Somebody who has a password account and signs in with the service under `create` gets a second account, unless they linked the service first.
+- **Groups** put people in teams at each sign-in, and in the team's organization as members. Kipu does not create the organization or the team; a missing one is logged. When a group is gone at the next sign-in, the person leaves the team, and leaves the organization with it unless somebody added them to another of its teams or changed their role there by hand. The service cannot make anybody an instance administrator.
+- **Removing a person at the service stops new sign-ins only.** Their session lasts until `session_days` has passed, API tokens work until they expire or are revoked, and teams change only at a sign-in. Remove them from the organization in Kipu as well when it has to work at once.
+- The issuer needs `https://`, except on this machine. For a private certificate authority, set `ca_file` to its PEM file. A secret or certificate file that cannot be read stops the start; a service that is down does not, and password sign-in keeps working.
+- Keep at least one administrator with a password, for the day the service cannot be reached.
+
 ### Lost administrator password (planned)
 
 Run `kipu admin reset-password {handle}` on the server host. It needs filesystem access to the data directory. Physical or shell access to the host is the root of trust, as with a CI server.
@@ -172,7 +198,7 @@ Everybody has to sign in again after a restore. API tokens keep working.
 
 ## Personal data
 
-Kipu stores for each account its handle, display name, email address, password hash, sessions (with address and browser name), tokens, signing keys, memberships and roles, and the audit events it caused.
+Kipu stores for each account its handle, display name, email address, password hash, sessions (with address and browser name), tokens, signing keys, linked external sign-in, memberships and roles, and the audit events it caused.
 
 ```toml
 [retention]

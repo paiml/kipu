@@ -6,19 +6,22 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::response::Response;
 use kipu_core::{timestamp, Digest};
-use kipu_meta::{AuditEvent, NewToken};
+use kipu_meta::{AuditEvent, NewAccount, NewIdentity, NewSession, NewToken};
 use kipu_web::account::TOKEN_SCOPES;
 
 use crate::auth_tests::{
-    account_id, add_grace, get_with, make_token, session_value_of, sign_in, signed_in_cookie,
-    WithHeader,
+    account_id, add_grace, form_request, get_with, make_token, session_value_of, sign_in,
+    signed_in_cookie, WithHeader,
 };
 use crate::csrf;
+use crate::oidc_mock::Mock;
+use crate::oidc_settings::NewPeople;
 use crate::password::verify_password;
+use crate::session;
 use crate::settings::{check_display_name, check_email, check_profile};
 use crate::tests::{
-    complete_setup, contains, cookie_of, database_files, encode, fixture, send, text_of, Fixture,
-    HTML, JSON, PASSWORD,
+    complete_setup, contains, cookie_of, database_files, encode, fixture, fixture_with_config,
+    send, text_of, Fixture, HTML, JSON, PASSWORD,
 };
 use crate::tokens::{
     parse_form, validate_days, validate_name, validate_namespaces, validate_request,
@@ -973,4 +976,149 @@ fn the_secret_finder_needs_lowercase_hex_and_no_longer_run() {
     assert!(secret_in(&format!("{secret}0")).is_none());
     assert!(secret_in(&format!("kipu_{}", "AB".repeat(32))).is_none());
     assert!(secret_in("kipu_session").is_none());
+}
+
+/// The address of the sign-in service that the linked accounts of these tests name.
+const SERVICE: &str = "https://id.example.org";
+/// The values that must never pass an old-password check: empty, blank, and a missing field.
+const EMPTY_PASSWORDS: [Option<&str>; 3] = [Some(""), Some(" "), None];
+
+/// A fixture whose instance has the external sign-in service configured, with new people
+/// handled as `accounts` says. The mock is returned as well, because it stops when dropped.
+pub(crate) async fn fixture_with_service(accounts: NewPeople) -> (Fixture, Mock) {
+    let service = Mock::start().await;
+    let mut config = service.config();
+    config.accounts = accounts;
+    let fx = fixture_with_config(move |settings| settings.oidc = Some(config)).await;
+    (fx, service)
+}
+
+/// Create `handle` as an account without a password, linked to the sign-in service, and return a
+/// browser that holds a session made now.
+pub(crate) async fn linked_browser(fx: &Fixture, handle: &str) -> Browser {
+    let new = NewAccount {
+        handle: handle.to_owned(),
+        display_name: handle.to_owned(),
+        email: format!("{handle}@example.org"),
+        password_hash: String::new(),
+        instance_admin: false,
+    };
+    let identity = NewIdentity {
+        issuer: SERVICE.to_owned(),
+        subject: format!("subject-{handle}"),
+        label: handle.to_owned(),
+    };
+    let now = timestamp::now_rfc3339();
+    let account = fx
+        .state
+        .meta
+        .create_linked_account(new, identity, &now)
+        .await
+        .unwrap();
+    let value = session::new_cookie_value();
+    let new_session = NewSession {
+        id_hash: session::hash_cookie_value(&value),
+        account_id: account.id,
+        ip: None,
+        user_agent: None,
+        expires_at: session::expires_at_from_now(7),
+    };
+    fx.state.meta.create_session(new_session).await.unwrap();
+    let cookie = format!("kipu_session={value}");
+    let page = send(
+        &fx.app,
+        get_with("/settings/profile", Some(&cookie), Some(HTML)),
+    )
+    .await;
+    Browser {
+        csrf: cookie_of(&page).unwrap(),
+        cookie,
+    }
+}
+
+/// The fields of a password change: the current password as given (missing when `None`), and
+/// the same new password twice.
+fn change_fields(current: Option<&str>) -> Vec<(&'static str, &str)> {
+    let mut fields: Vec<(&'static str, &str)> = current
+        .map(|text| ("current_password", text))
+        .into_iter()
+        .collect();
+    fields.push(("new_password", NEW_PASSWORD));
+    fields.push(("confirm_password", NEW_PASSWORD));
+    fields
+}
+
+/// The stored password hash of the account `handle`.
+async fn hash_of(fx: &Fixture, handle: &str) -> String {
+    fx.state
+        .meta
+        .get_account_by_handle(handle)
+        .await
+        .unwrap()
+        .unwrap()
+        .password_hash
+}
+
+/// Post a sign-in form for `handle` with `password` (missing when `None`) and a fresh CSRF value.
+async fn login_attempt(fx: &Fixture, handle: &str, password: Option<&str>) -> Response {
+    let page = send(&fx.app, get_with("/login", None, Some(HTML))).await;
+    let csrf = cookie_of(&page).unwrap();
+    let mut fields = vec![("handle", handle), ("csrf", csrf.as_str())];
+    if let Some(text) = password {
+        fields.push(("password", text));
+    }
+    let cookie = format!("kipu_csrf={csrf}");
+    send(&fx.app, form_request("/login", Some(&cookie), &fields)).await
+}
+
+#[tokio::test]
+async fn the_password_form_is_not_offered_and_refused_for_an_account_without_one() {
+    let (fx, _service) = fixture_with_service(NewPeople::Existing).await;
+    complete_setup(&fx, "ada", PASSWORD).await;
+    let linus = linked_browser(&fx, "linus").await;
+    let page = text_of(get_page(&fx, &linus, "/settings/profile").await).await;
+    assert!(page.contains("Your account has no password."), "{page}");
+    assert!(!page.contains("current_password"), "{page}");
+    for current in [Some(""), Some(" "), None, Some(NEW_PASSWORD)] {
+        let response = post(&fx, &linus, "/settings/password", &change_fields(current)).await;
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{current:?}");
+        let body = text_of(response).await;
+        assert!(body.contains("Your account has no password."), "{body}");
+    }
+    assert_eq!(hash_of(&fx, "linus").await, "");
+}
+
+#[tokio::test]
+async fn an_empty_current_password_never_passes_for_an_account_with_one() {
+    let fx = fixture().await;
+    let ada = ada_browser(&fx).await;
+    for current in EMPTY_PASSWORDS {
+        let response = post(&fx, &ada, "/settings/password", &change_fields(current)).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{current:?}"
+        );
+        let body = text_of(response).await;
+        assert!(body.contains("That is not your current password."));
+    }
+    assert!(verify_password(PASSWORD, &hash_of(&fx, "ada").await));
+}
+
+#[tokio::test]
+async fn sign_in_never_passes_with_an_empty_password_and_signs_in_with_the_right_one() {
+    let (fx, _service) = fixture_with_service(NewPeople::Existing).await;
+    complete_setup(&fx, "ada", PASSWORD).await;
+    linked_browser(&fx, "linus").await;
+    for handle in ["ada", "linus"] {
+        for password in EMPTY_PASSWORDS {
+            let response = login_attempt(&fx, handle, password).await;
+            assert!(
+                session_value_of(&response).is_none(),
+                "{handle} {password:?}"
+            );
+        }
+    }
+    let response = login_attempt(&fx, "ada", Some(PASSWORD)).await;
+    assert!(session_value_of(&response).is_some());
 }

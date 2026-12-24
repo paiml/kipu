@@ -272,6 +272,7 @@ fn account_response(
         handle: &principal.account.handle,
         display_name: page.display_name,
         email: page.email,
+        has_password: !principal.account.password_hash.is_empty(),
     };
     let notice = FormNotice {
         success: page.success,
@@ -407,6 +408,9 @@ fn is_email_shape(email: &str) -> bool {
 /// passwords are counted by the throttle, and a blocked account gets 429. On success the new
 /// password replaces the old, every session of the account ends, and this browser gets a new one.
 pub(crate) async fn password_submit(post: BrowserPost) -> Response {
+    if post.principal.account.password_hash.is_empty() {
+        return no_password_refused(&post);
+    }
     let (key, now) = match password_attempt(&post) {
         Ok(attempt) => attempt,
         Err(response) => return response,
@@ -434,6 +438,19 @@ pub(crate) async fn password_submit(post: BrowserPost) -> Response {
         Err(ChangeFailure::Hash) => internal_failure(&state, &uri, &headers),
         Err(ChangeFailure::Store(err)) => store_failure(&state, &uri, &headers, &err),
     }
+}
+
+/// The account page for an account without a password. Its password form is not offered, so a
+/// post to it is refused before any password is checked.
+fn no_password_refused(post: &BrowserPost) -> Response {
+    let page = AccountPage {
+        status: StatusCode::FORBIDDEN,
+        display_name: &post.principal.account.display_name,
+        email: &post.principal.account.email,
+        success: None,
+        errors: &[],
+    };
+    account_response(&post.principal, &post.headers, &page)
 }
 
 /// The throttle key of the account and the current time, for a form that asks for the current

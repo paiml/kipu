@@ -5,7 +5,7 @@ use maud::{html, Markup, PreEscaped, DOCTYPE};
 
 use crate::components::hidden_input;
 use crate::icons;
-use crate::notices::notice_links;
+use crate::notices::{notice_links, sign_in_service};
 
 /// The signed-in person whose account controls appear in the header.
 #[derive(Debug, Clone, Copy)]
@@ -138,6 +138,9 @@ fn account_menu(viewer: &Viewer<'_>) -> Markup {
                     li { a href="/settings/deleted" { "Deleted models" } }
                     li { a href="/settings/privacy" { "Your data" } }
                     li { a href="/settings/keys" { "Signing keys" } }
+                    @if sign_in_service().is_some() {
+                        li { a href="/settings/identity" { "Linked sign-in" } }
+                    }
                     li { a href="/orgs" { "Organizations" } }
                     @if viewer.instance_admin {
                         li { a href="/admin" { "Administration" } }
@@ -481,6 +484,32 @@ mod tests {
         let viewer = member();
         let out = page_for(Some(&viewer), "Models", html! {}).into_string();
         assert!(out.contains("<a href=\"/settings/privacy\">Your data</a>"));
+    }
+
+    #[test]
+    fn account_menu_has_no_linked_sign_in_entry_without_a_service() {
+        let viewer = member();
+        let out = page_for(Some(&viewer), "Models", html! {}).into_string();
+        assert!(!out.contains("Linked sign-in"));
+        assert!(!out.contains("/settings/identity"));
+    }
+
+    #[tokio::test]
+    async fn account_menu_links_linked_sign_in_only_when_configured() {
+        use crate::notices::{with_notices, SiteNotices};
+        use std::sync::Arc;
+        let notices = SiteNotices {
+            sign_in_service: Some("Acme SSO".to_owned()),
+            ..SiteNotices::default()
+        };
+        let viewer = member();
+        let inside = with_notices(Arc::new(notices), async {
+            page_for(Some(&viewer), "Models", html! {}).into_string()
+        })
+        .await;
+        assert!(inside.contains("<a href=\"/settings/identity\">Linked sign-in</a>"));
+        let outside = page_for(Some(&viewer), "Models", html! {}).into_string();
+        assert!(!outside.contains("Linked sign-in"));
     }
 
     #[tokio::test]

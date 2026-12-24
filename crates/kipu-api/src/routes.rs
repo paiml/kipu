@@ -81,6 +81,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::key_pages::routes())
         .merge(crate::card_preview::routes())
         .merge(crate::card_edit_pages::routes())
+        .merge(crate::oidc_pages::routes(&state))
         .fallback(fallback)
         .layer(from_fn_with_state(
             state.clone(),
@@ -100,8 +101,9 @@ pub fn router(state: AppState) -> Router {
 /// Run the rest of the request inside the notices scope, so that every page rendered for it,
 /// error pages included, shows the links that the operator configured.
 async fn notices_scope(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let notices = Arc::new(state.config.notices.clone());
-    with_notices(notices, next.run(request)).await
+    let mut notices = state.config.notices.clone();
+    notices.sign_in_service = state.config.oidc.as_ref().map(|oidc| oidc.name.clone());
+    with_notices(Arc::new(notices), next.run(request)).await
 }
 
 /// Liveness: the version and a fixed status, and no other detail.

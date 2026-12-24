@@ -87,6 +87,7 @@ pub struct LogoutForm {
 
 /// `GET /login`: the sign-in form with a CSRF value, or a redirect for a signed-in caller.
 pub async fn login_form(
+    State(state): State<AppState>,
     Extension(auth): Extension<Auth>,
     headers: HeaderMap,
     Query(query): Query<NextQuery>,
@@ -101,6 +102,7 @@ pub async fn login_form(
         handle: "",
         csrf: &csrf,
         next: Some(&next),
+        external: external_name(&state),
     };
     let html = login_page(&form).into_string();
     html_with_optional_cookie(StatusCode::OK, html, set_cookie)
@@ -169,7 +171,15 @@ async fn try_sign_in(
     let password = form.password.clone().unwrap_or_default();
     match active_match(state, handle, password).await? {
         Some(account) => {
-            start_session(state, headers, handle, &account, form.next.as_deref()).await
+            start_session(
+                state,
+                headers,
+                handle,
+                &account,
+                form.next.as_deref(),
+                EMPTY_DETAIL,
+            )
+            .await
         }
         None => fail_sign_in(state, handle, form.next.as_deref()).await,
     }
@@ -206,7 +216,7 @@ async fn lookup(state: &AppState, handle: &str) -> Result<Option<Account>, MetaE
 /// which always answers `false`. A failed thread also answers `false`.
 async fn check_in_background(password: String, stored: Option<String>) -> bool {
     tokio::task::spawn_blocking(move || {
-        if let Some(hash) = stored {
+        if let Some(hash) = stored.filter(|hash| !hash.is_empty()) {
             return verify_password(&password, &hash);
         }
         dummy_verify(&password);
@@ -228,18 +238,19 @@ async fn fail_sign_in(
         .meta
         .append_audit(audit(ANONYMOUS, FAILED_ACTION, format!("handle:{target}")))
         .await?;
-    Ok(form_again(&safe_next(next)))
+    Ok(form_again(&safe_next(next), external_name(state)))
 }
 
 /// The sign-in form with a fresh CSRF value, the generic message, and an empty handle field, so
 /// the response does not depend on whether the handle exists.
-fn form_again(next: &str) -> Response {
+fn form_again(next: &str, external: Option<&str>) -> Response {
     let csrf = csrf::random_token(CSRF_BYTES);
     let form = LoginForm {
         error: Some(INCORRECT),
         handle: "",
         csrf: &csrf,
         next: Some(next),
+        external,
     };
     html_with_cookie(
         StatusCode::UNAUTHORIZED,
@@ -248,15 +259,16 @@ fn form_again(next: &str) -> Response {
     )
 }
 
-/// Store a new session for `account`, audit the sign-in and redirect to `next`. The cookie
-/// carries the session value, and the stored row keeps only its hash. The CSRF cookie is cleared
-/// so that the next page render issues a fresh one.
-async fn start_session(
+/// Store a new session for `account`, audit the sign-in with `detail` and redirect to `next`. The
+/// cookie carries the session value, and the stored row keeps only its hash. The CSRF cookie is
+/// cleared so that the next page render issues a fresh one.
+pub(crate) async fn start_session(
     state: &AppState,
     headers: &HeaderMap,
     handle: &str,
     account: &Account,
     next: Option<&str>,
+    detail: &str,
 ) -> Result<Response, MetaError> {
     state.throttle.record_success(handle);
     let days = state.config.retention.session_days;
@@ -273,10 +285,11 @@ async fn start_session(
         .await?;
     let actor = account.id.to_string();
     let target = format!("account:{}", account.id);
-    state
-        .meta
-        .append_audit(audit(&actor, SUCCEEDED_ACTION, target))
-        .await?;
+    let event = AuditEvent {
+        detail: detail.to_owned(),
+        ..audit(&actor, SUCCEEDED_ACTION, target)
+    };
+    state.meta.append_audit(event).await?;
     let cookies = [
         session::set_cookie(&value, secure(state), days),
         csrf::CLEAR_COOKIE.to_owned(),
@@ -351,6 +364,11 @@ fn user_agent(headers: &HeaderMap) -> Option<String> {
 /// Whether session cookies must carry `Secure`, from the configured public address.
 fn secure(state: &AppState) -> bool {
     session::secure_for(&state.config.server.base_url)
+}
+
+/// The name of the external sign-in service, when one is configured. It adds a button to the form.
+fn external_name(state: &AppState) -> Option<&str> {
+    state.config.oidc.as_ref().map(|oidc| oidc.name.as_str())
 }
 
 /// Seconds since the Unix epoch, or zero if the clock is before it.

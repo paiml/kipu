@@ -12,6 +12,7 @@ pub mod components;
 pub mod dates;
 pub mod design;
 pub mod icons;
+pub mod identity;
 pub mod jobs;
 pub mod keys;
 pub mod layout;

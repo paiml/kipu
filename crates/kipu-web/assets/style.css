@@ -2676,6 +2676,23 @@ select.input {
   height: 40px;
 }
 
+.glass-separator {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+  color: var(--ink-meta);
+  font-size: var(--text-small);
+}
+
+.glass-separator::before,
+.glass-separator::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid currentColor;
+  opacity: 0.35;
+}
+
 .glass-foot {
   margin: 0;
   color: var(--ink-meta);

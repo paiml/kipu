@@ -17,6 +17,9 @@ pub struct SiteNotices {
     pub terms_url: Option<String>,
     /// Where to report content: an email address or an `http` or `https` URL.
     pub abuse_contact: Option<String>,
+    /// Name of the external sign-in service, as the sign-in button calls it. Set only when the
+    /// operator has configured one.
+    pub sign_in_service: Option<String>,
 }
 
 tokio::task_local! {
@@ -65,6 +68,15 @@ fn links(notices: &SiteNotices) -> Markup {
     }
 }
 
+/// The name of the external sign-in service of the current scope, or `None` outside a scope or
+/// when no service is configured.
+pub(crate) fn sign_in_service() -> Option<String> {
+    CURRENT
+        .try_with(|notices| notices.sign_in_service.clone())
+        .ok()
+        .flatten()
+}
+
 /// The link target for a contact value: a bare address becomes a `mailto:` link, anything
 /// else is used as the URL it already is.
 pub(crate) fn contact_href(contact: &str) -> String {
@@ -84,6 +96,7 @@ mod tests {
             privacy_url: Some("https://example.org/privacy".to_owned()),
             terms_url: Some("https://example.org/terms".to_owned()),
             abuse_contact: Some("abuse@example.org".to_owned()),
+            sign_in_service: None,
         }
     }
 
@@ -100,6 +113,27 @@ mod tests {
             out.matches("rel=\"noopener noreferrer nofollow\"").count(),
             3
         );
+    }
+
+    #[tokio::test]
+    async fn sign_in_service_is_read_only_inside_a_scope() {
+        let notices = SiteNotices {
+            sign_in_service: Some("Acme SSO".to_owned()),
+            ..SiteNotices::default()
+        };
+        let inside = with_notices(Arc::new(notices), async { sign_in_service() }).await;
+        assert_eq!(inside.as_deref(), Some("Acme SSO"));
+        // The footer links do not change: the service name is not a notice link.
+        let links = with_notices(
+            Arc::new(SiteNotices {
+                sign_in_service: Some("Acme SSO".to_owned()),
+                ..SiteNotices::default()
+            }),
+            async { notice_links().into_string() },
+        )
+        .await;
+        assert_eq!(links, "");
+        assert_eq!(sign_in_service(), None);
     }
 
     #[tokio::test]

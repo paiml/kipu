@@ -213,6 +213,29 @@ async fn changes_made_here_stay<S: MetadataStore>(
         .ok_or("the organization is missing")?
         .id;
     sync(store, person, &[team("sync-a", "readers")]).await?;
+    let by_hand = store
+        .create_team(org, "by-hand")
+        .await
+        .map_err(ctx("create a team"))?
+        .id;
+    store
+        .add_team_member(by_hand, person)
+        .await
+        .map_err(ctx("add to a team"))?;
+    let kept = sync(store, person, &[]).await?;
+    check(
+        kept.left == [team("sync-a", "readers")] && kept.left_orgs.is_empty(),
+        "a team joined by hand keeps its organization",
+    )?;
+    store
+        .remove_team_member(by_hand, person)
+        .await
+        .map_err(ctx("remove from a team"))?;
+    check(
+        sync(store, person, &[]).await?.left_orgs == ["sync-a"],
+        "the organization is left once that team is",
+    )?;
+    sync(store, person, &[team("sync-a", "readers")]).await?;
     store
         .set_member_role(org, person, OrgRole::Maintainer)
         .await

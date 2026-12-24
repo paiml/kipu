@@ -41,6 +41,8 @@ const MANAGED_TEAMS: &str = "SELECT o.namespace AS org, t.name AS team, t.id AS 
      WHERE m.account_id = $1 AND m.managed = 1 ORDER BY o.namespace, t.name";
 const MANAGED_ORGS: &str = "SELECT o.namespace AS org, o.id AS org_id FROM memberships m \
      JOIN orgs o ON o.id = m.org_id WHERE m.account_id = $1 AND m.managed = 1 \
+     AND NOT EXISTS (SELECT 1 FROM team_members tm JOIN teams t ON t.id = tm.team_id \
+         WHERE t.org_id = m.org_id AND tm.account_id = m.account_id AND tm.managed = 0) \
      ORDER BY o.namespace";
 
 fn identity_from_row(row: &DbRow) -> Result<Identity> {
@@ -127,7 +129,8 @@ async fn leave_teams(
     Ok(())
 }
 
-/// Leave the organizations that an earlier call joined and of which no team is wanted any more.
+/// Leave the organizations that an earlier call joined and of which no team is wanted any more. An
+/// organization stays while the account is in one of its teams that somebody added it to by hand.
 async fn leave_orgs(
     conn: &mut Conn,
     account_id: EntityId,

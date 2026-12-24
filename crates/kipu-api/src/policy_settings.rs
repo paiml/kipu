@@ -74,6 +74,7 @@ pub(crate) fn resolve_notices(raw: RawNotices) -> Result<SiteNotices, ConfigErro
         privacy_url: checked("privacy_url", raw.privacy_url, is_web_address, LINK_RULE)?,
         terms_url: checked("terms_url", raw.terms_url, is_web_address, LINK_RULE)?,
         abuse_contact: checked("abuse_contact", raw.abuse_contact, is_contact, CONTACT_RULE)?,
+        sign_in_service: None,
     })
 }
 

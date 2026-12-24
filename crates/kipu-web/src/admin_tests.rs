@@ -46,7 +46,7 @@ fn user(handle: &str, admin: bool, is_self: bool) -> UserRow<'_> {
 }
 
 fn overview(retention: &RetentionView<'_>) -> String {
-    overview_page(&admin(), &stats(), retention).into_string()
+    overview_page(&admin(), &stats(), retention, None).into_string()
 }
 
 #[test]
@@ -86,6 +86,60 @@ fn the_retention_panel_shows_the_configured_values_and_notice_links() {
     assert!(out.contains("Not set"));
 }
 
+fn overview_with_sign_in(external: Option<&ExternalSignInView<'_>>) -> String {
+    overview_page(&admin(), &stats(), &RetentionView::default(), external).into_string()
+}
+
+#[test]
+fn the_overview_says_when_external_sign_in_is_off() {
+    let out = overview_with_sign_in(None);
+    assert!(out.contains("External sign-in is off."));
+    assert!(!out.contains("External sign-in is on"));
+}
+
+#[test]
+fn the_overview_names_the_service_its_issuer_and_what_happens_to_new_people() {
+    let sign_in = ExternalSignInView {
+        name: "Acme SSO",
+        issuer: "https://id.example.org",
+        creates_accounts: true,
+    };
+    let out = overview_with_sign_in(Some(&sign_in));
+    assert!(out.contains("External sign-in is on."));
+    assert!(out.contains("Acme SSO"));
+    assert!(out.contains("id.example.org"));
+    assert!(out.contains("get one the first time they sign in"));
+    assert!(
+        !out.contains("https://"),
+        "the issuer is shown without its scheme"
+    );
+}
+
+#[test]
+fn the_overview_says_that_new_people_are_refused_when_accounts_are_not_created() {
+    let sign_in = ExternalSignInView {
+        name: "Acme SSO",
+        issuer: "https://id.example.org",
+        creates_accounts: false,
+    };
+    let out = overview_with_sign_in(Some(&sign_in));
+    assert!(out.contains("People without an account are refused"));
+    assert!(!out.contains("get one the first time"));
+}
+
+#[test]
+fn the_overview_escapes_a_hostile_service_name_and_issuer() {
+    let sign_in = ExternalSignInView {
+        name: "<script>alert(1)</script>",
+        issuer: "https://\"x\"<b>",
+        creates_accounts: false,
+    };
+    let out = overview_with_sign_in(Some(&sign_in));
+    assert!(!out.contains("<script>alert(1)"));
+    assert!(out.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+    assert!(!out.contains("<b>"));
+}
+
 #[test]
 fn audit_events_kept_for_good_and_a_single_day_are_worded_plainly() {
     let forever = overview(&RetentionView::default());
@@ -105,7 +159,7 @@ fn audit_events_kept_for_good_and_a_single_day_are_worded_plainly() {
 fn every_page_has_the_four_tabs_with_the_current_one_marked() {
     let pages = [
         (
-            overview_page(&admin(), &stats(), &RetentionView::default()),
+            overview_page(&admin(), &stats(), &RetentionView::default(), None),
             "/admin",
         ),
         (

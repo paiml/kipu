@@ -6,8 +6,11 @@
 use axum::http::{header, StatusCode};
 
 use crate::auth_tests::{add_grace, get_with};
+use crate::oidc_settings::NewPeople;
 use crate::password::verify_password;
-use crate::settings_tests::{ada_browser, get_page, post, request, session_for, Browser};
+use crate::settings_tests::{
+    ada_browser, fixture_with_service, get_page, post, request, session_for, Browser,
+};
 use crate::tests::{complete_setup, fixture, send, text_of, Fixture, HTML, JSON, PASSWORD};
 
 const PASSPHRASE: &str = "a long enough passphrase";
@@ -416,4 +419,27 @@ async fn a_role_change_that_is_neither_grant_nor_remove_is_refused() {
         grace.instance_admin,
         "a malformed request does not remove the role"
     );
+}
+
+#[tokio::test]
+async fn the_overview_says_whether_external_sign_in_is_on_and_what_new_people_get() {
+    let plain = fixture().await;
+    let browser = ada_browser(&plain).await;
+    let body = text_of(get_page(&plain, &browser, "/admin").await).await;
+    assert!(body.contains("External sign-in is off."), "{body}");
+    let (fx, service) = fixture_with_service(NewPeople::Existing).await;
+    let body = text_of(get_page(&fx, &ada_browser(&fx).await, "/admin").await).await;
+    assert!(body.contains("External sign-in is on."), "{body}");
+    assert!(body.contains("People sign in with "), "{body}");
+    assert!(
+        body.contains(service.issuer().trim_start_matches("http://")),
+        "{body}"
+    );
+    assert!(
+        body.contains("People without an account are refused."),
+        "{body}"
+    );
+    let (fx, _service) = fixture_with_service(NewPeople::Create).await;
+    let body = text_of(get_page(&fx, &ada_browser(&fx).await, "/admin").await).await;
+    assert!(body.contains("People without an account get one"), "{body}");
 }
