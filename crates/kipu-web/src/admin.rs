@@ -12,7 +12,8 @@ use crate::components::{
 };
 use crate::icons;
 use crate::layout::{page_for, Viewer};
-use crate::models::human_size;
+use crate::models::{encode_segment, human_size};
+use crate::notices::contact_href;
 
 /// Form fields of the new-user form, used to tell field errors from form-level ones.
 const USER_FIELDS: [&str; 4] = ["handle", "display_name", "email", "password"];
@@ -68,6 +69,36 @@ pub struct UserRow<'a> {
     pub created: &'a str,
     /// Whether this is the account looking at the page, which cannot change its own role.
     pub is_self: bool,
+    /// Whether the personal data was erased. An erased account has no actions.
+    pub erased: bool,
+}
+
+/// Retention settings and notice links shown read-only on the overview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionView<'a> {
+    /// Days a sign-in lasts.
+    pub session_days: u32,
+    /// Days audit events are kept; zero keeps them for good.
+    pub audit_days: u32,
+    /// Privacy notice address, when configured.
+    pub privacy_url: Option<&'a str>,
+    /// Terms address, when configured.
+    pub terms_url: Option<&'a str>,
+    /// Abuse contact, an email address or an http(s) address, when configured.
+    pub abuse_contact: Option<&'a str>,
+}
+
+impl Default for RetentionView<'_> {
+    /// The configuration defaults: seven days of sessions, audit events kept for good, no links.
+    fn default() -> Self {
+        Self {
+            session_days: 7,
+            audit_days: 0,
+            privacy_url: None,
+            terms_url: None,
+            abuse_contact: None,
+        }
+    }
 }
 
 /// What the new-user form holds. The password is never put back.
@@ -159,9 +190,13 @@ pub(crate) fn plural(count: u64, one: &'static str, many: &'static str) -> &'sta
     }
 }
 
-/// The overview: one tile per total.
+/// The overview: one tile per total, then the retention and notices panel.
 #[must_use]
-pub fn overview_page(viewer: &Viewer<'_>, stats: &StatsView) -> Markup {
+pub fn overview_page(
+    viewer: &Viewer<'_>,
+    stats: &StatsView,
+    retention: &RetentionView<'_>,
+) -> Markup {
     let storage = human_size(stats.storage_bytes);
     let tiles = [
         ("Models", stats.models.to_string(), "Not deleted".to_owned()),
@@ -204,8 +239,48 @@ pub fn overview_page(viewer: &Viewer<'_>, stats: &StatsView) -> Markup {
                 }
             }
         }
+        (retention_panel(retention))
     };
     admin_page(viewer, AdminTab::Overview, "Overview", &body)
+}
+
+/// The read-only panel of retention and notices.
+fn retention_panel(retention: &RetentionView<'_>) -> Markup {
+    let body = html! {
+        dl class="retention-list" {
+            dt { "Sign-in sessions" }
+            dd { (retention.session_days) " " (plural(u64::from(retention.session_days), "day", "days")) }
+            dt { "Audit events" }
+            dd { (audit_retention(retention.audit_days)) }
+            dt { "Privacy notice" }
+            dd { (notice_value(retention.privacy_url, str::to_owned)) }
+            dt { "Terms" }
+            dd { (notice_value(retention.terms_url, str::to_owned)) }
+            dt { "Abuse contact" }
+            dd { (notice_value(retention.abuse_contact, contact_href)) }
+        }
+    };
+    box_panel("Retention and notices", &body)
+}
+
+/// How long audit events are kept, in words.
+fn audit_retention(days: u32) -> String {
+    if days == 0 {
+        "Kept for good".to_owned()
+    } else {
+        format!("{days} {}", plural(u64::from(days), "day", "days"))
+    }
+}
+
+/// The configured value as a link, or a note that it is not set.
+fn notice_value(value: Option<&str>, href_of: fn(&str) -> String) -> Markup {
+    html! {
+        @if let Some(value) = value {
+            a href=(href_of(value)) rel="noopener noreferrer nofollow" { (value) }
+        } @else {
+            span class="muted" { "Not set" }
+        }
+    }
 }
 
 /// The users: the add-user form and the table of accounts with a button that grants or removes
@@ -301,7 +376,21 @@ fn user_row(user: &UserRow<'_>, csrf: &str) -> Markup {
             td { (user.email) }
             td { (role_badge(user.admin)) }
             td { (user.created) }
-            td class="num" { (role_button(user, csrf)) }
+            td class="num" { (user_actions(user, csrf)) }
+        }
+    }
+}
+
+/// The row actions: a link to the personal data and the role button. An erased account has
+/// neither, only the word "Erased".
+fn user_actions(user: &UserRow<'_>, csrf: &str) -> Markup {
+    html! {
+        @if user.erased {
+            span class="muted" { "Erased" }
+        } @else {
+            a class="btn btn-default" href=(format!("/admin/users/{}/data", encode_segment(user.handle)))
+                aria-label=(format!("Personal data: {}", user.handle)) { "Data" }
+            (role_button(user, csrf))
         }
     }
 }

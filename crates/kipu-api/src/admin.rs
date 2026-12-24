@@ -17,14 +17,17 @@ use kipu_core::EntityId;
 use kipu_meta::{Account, MetaError, NewAccount};
 use kipu_web::account::FormNotice;
 use kipu_web::admin::{
-    audit_page, overview_page, users_page, AuditRow, NewUserValues, StatsView, UserRow,
+    audit_page, overview_page, users_page, AuditRow, NewUserValues, RetentionView, StatsView,
+    UserRow,
 };
 use kipu_web::dates::human_date;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::admin_data_pages::{data_page, erase_data, export_data};
 use crate::admin_roles::change_role;
 use crate::auth::{Auth, Principal};
+use crate::config::Config;
 use crate::csrf;
 use crate::http::{html_with_optional_cookie, respond_problem, see_other_with_cookies};
 use crate::problem::ProblemKind;
@@ -33,7 +36,9 @@ use crate::settings::{
     store_failure, BrowserPost,
 };
 use crate::state::AppState;
-use crate::validate::{validate_email, validate_handle, validate_password_policy, FieldError};
+use crate::validate::{
+    is_plain_text, validate_email, validate_handle, validate_password_policy, FieldError,
+};
 
 /// Most events shown on the audit page in one answer.
 const AUDIT_LIMIT: u32 = 200;
@@ -51,6 +56,9 @@ pub fn routes() -> Router<AppState> {
         .route("/admin", get(overview))
         .route("/admin/users", get(users).post(add_user))
         .route("/admin/users/{handle}/admin", post(change_role))
+        .route("/admin/users/{handle}/data", get(data_page))
+        .route("/admin/users/{handle}/data/export", get(export_data))
+        .route("/admin/users/{handle}/data/erase", post(erase_data))
         .route("/admin/audit", get(audit_log))
         .route("/admin/storage", get(crate::admin_storage::storage))
         .layer(from_fn(no_store))
@@ -101,15 +109,28 @@ pub(crate) async fn overview(
         admins: totals.admins,
     };
     let (csrf, set_cookie) = csrf::csrf_for_page(&headers);
-    let html = overview_page(&principal.viewer(&csrf), &view).into_string();
+    let retention = retention_view(&state.config);
+    let html = overview_page(&principal.viewer(&csrf), &view, &retention).into_string();
     html_with_optional_cookie(StatusCode::OK, html, set_cookie)
 }
 
-/// Query of the users page: the handle a redirect after a change names.
+/// The retention and notice values of the overview panel, read from the configuration.
+fn retention_view(config: &Config) -> RetentionView<'_> {
+    RetentionView {
+        session_days: u32::try_from(config.retention.session_days).unwrap_or_default(),
+        audit_days: u32::try_from(config.retention.audit_days).unwrap_or_default(),
+        privacy_url: config.notices.privacy_url.as_deref(),
+        terms_url: config.notices.terms_url.as_deref(),
+        abuse_contact: config.notices.abuse_contact.as_deref(),
+    }
+}
+
+/// Query of the users page: the handle a redirect after a change names, or the erasure flag.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct UsersQuery {
     added: Option<String>,
     changed: Option<String>,
+    erased: Option<String>,
 }
 
 /// `GET /admin/users`: the add-user form and the accounts.
@@ -145,6 +166,9 @@ pub(crate) async fn users(
 /// What a redirect after a change tells the administrator, worked out from the stored accounts
 /// so that nothing from the address is ever shown.
 fn flash_of(query: &UsersQuery, accounts: &[Account]) -> Option<String> {
+    if query.erased.as_deref() == Some("1") {
+        return Some("The account was erased.".to_owned());
+    }
     let find = |handle: &Option<String>| {
         let handle = handle.as_deref()?;
         accounts.iter().find(|account| account.handle == handle)
@@ -182,6 +206,7 @@ pub(crate) fn users_response(
             admin: account.instance_admin,
             created,
             is_self: account.id == principal.account.id,
+            erased: account.state == kipu_meta::AccountState::Erased,
         })
         .collect();
     let (csrf, set_cookie) = csrf::csrf_for_page(headers);
@@ -205,8 +230,7 @@ fn check_new_user(fields: &crate::tokens::Fields) -> Result<ValidUser, Vec<Field
     let password = fields.get("password").unwrap_or_default();
     let policy = validate_password_policy(password);
     let name = fields.get("display_name").unwrap_or_default().trim();
-    let name_ok =
-        name.chars().count() <= MAX_DISPLAY_NAME_CHARS && !name.contains(char::is_control);
+    let name_ok = name.chars().count() <= MAX_DISPLAY_NAME_CHARS && is_plain_text(name);
     let mut errors: Vec<FieldError> = Vec::new();
     errors.extend(handle.as_ref().err().cloned());
     errors.extend(email.as_ref().err().cloned());

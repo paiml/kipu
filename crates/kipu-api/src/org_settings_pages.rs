@@ -99,6 +99,9 @@ fn settings_form<'a>(
         allow_member_repo_create: typed.map_or(profile.allow_member_repo_create, |fields| {
             fields.get("allow_member_repo_create").is_some()
         }),
+        require_signatures: typed.map_or(profile.require_signatures, |fields| {
+            fields.get("require_signatures").is_some()
+        }),
         notice: notes.notice,
         error: notes.error,
         confirm_error: notes.confirm_error,
@@ -147,6 +150,7 @@ fn profile_request(fields: &Fields) -> UpdateOrgRequest {
         website_visibility: text("website_visibility"),
         members_visibility: text("members_visibility"),
         allow_member_repo_create: Some(fields.get("allow_member_repo_create").is_some()),
+        require_signatures: Some(fields.get("require_signatures").is_some()),
     }
 }
 

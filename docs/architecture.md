@@ -14,7 +14,7 @@ Kipu is one Rust binary that serves a web interface, a versioned JSON API and a 
 
 | Crate | Responsibility |
 | --- | --- |
-| `kipu-core` | Digests, ids, roles, visibility, the manifest format, name and path rules, URL helpers and wire types. No I/O. |
+| `kipu-core` | Digests, ids, roles, visibility, the manifest format, signatures, the `.apr` header, name and path rules, URL helpers and wire types. No I/O. |
 | `kipu-meta` | The `MetadataStore` trait, its SQLite and PostgreSQL implementations, migrations, the backup format and a conformance suite any implementation must pass. |
 | `kipu-storage` | The `BlobStore` trait, the local and S3 backends and their shared conformance suite. |
 | `kipu-api` | The HTTP service (axum): authentication, the JSON API, the upload and download paths, and the page handlers. |
@@ -67,6 +67,25 @@ A pull reads the manifest at a revision, skips every digest already in the local
 
 A client names the protocol major version it speaks in the `Kipu-Protocol` header; a server refuses a version it does not speak instead of misbehaving.
 
+### Signatures and provenance
+
+A push can carry detached Ed25519 signatures. A signature covers the revision id, and through it every file digest, the author and the message, but not the model's name: a model can be renamed or moved to another namespace without losing its signatures.
+
+Accounts and organizations register public keys. A key counts for a revision only when it belongs to the revision's author or to the organization that owns the model. What a signature is worth is worked out each time it is read, so a revoked key shows at once:
+
+| State | Meaning |
+| --- | --- |
+| Verified | A key that counts signed this revision. |
+| Revoked key | A key that counts signed it, and was revoked since. |
+| Unknown key | The key is not registered, or belongs to someone else. |
+| Invalid | A key that counts, but the signature does not match. |
+
+An organization can require signatures. Its default branches and its tags then take only revisions with a verified signature, from everybody, instance administrators included. Everything else is refused with `403 signature-required`. Changes made in the browser have no signature, so they are refused on such a branch.
+
+A manifest can also hold provenance: any JSON of up to 64 KiB. The model page shows `builder`, `base_models`, `datasets` and `training_config` by name, links the base models that the reader may see, and lists other keys as they are. Because it is part of the manifest, it is covered by the signature. Kipu records these statements; it does not check that they are true.
+
+For `.apr` files the model page shows the header and the main metadata fields. It says when a file claims to be signed, but does not check that embedded signature.
+
 ## Identity and access
 
 Access is decided by three inputs: who the caller is, the role they hold on the repository, and the repository's visibility. The API enforces all three; the pages only reflect the result.
@@ -91,7 +110,15 @@ What an organization role allows:
 
 Maintainers and members see and change a private model only through a repository role. Whoever creates a model in an organization gets the admin role on it. Members can leave an organization or a team themselves, and leaving an organization removes the roles they held on its models. Each profile field and the member list has its own visibility: public, signed-in accounts or members.
 
-Sign-ins, token and profile changes, organization, team and access changes, visibility changes, deletions, purges, garbage collections that removed something, integrity checks that found damage and user-management actions are written to an audit log.
+### Personal data
+
+An account can download what the registry stores about it as a JSON file, and erase itself. An instance administrator can do both for another account.
+
+Erasing an account replaces its handle and display name with a pseudonym such as `deleted-user-42`, and deletes its email address, password, sessions, tokens, memberships and roles. Its signing keys are revoked. Its revisions stay and name the pseudonym, because a manifest holds the account's id and never its handle. The old handle becomes free. An account that still has models, is the only owner of an organization or is the last administrator has to settle that first.
+
+The audit log is append-only: the database itself refuses to change an event, and to delete one before its retention has ended.
+
+Sign-ins, signing key changes, personal data downloads and erasures, token and profile changes, organization, team and access changes, visibility changes, deletions, purges, garbage collections that removed something, integrity checks that found damage and user-management actions are written to an audit log.
 
 ## Lifecycle
 
@@ -116,6 +143,7 @@ People who may push can edit a model's `README.md` in the browser at `/models/{n
 - Files that can run code when loaded (for example pickles) are flagged on the model page.
 - Names, revisions and paths are validated and normalized against traversal.
 - A listener on a non-loopback address needs TLS in front of it.
+- Private signing keys never reach the server. Text that could be one is refused and not shown back.
 - Passwords and tokens are never stored in a recoverable form, and storage credentials come from environment variables or files, never from the database.
 
 ## Quality

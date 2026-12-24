@@ -49,6 +49,9 @@ pub enum ProblemKind {
     ManifestNotCanonical,
     /// The client speaks a protocol major version this server does not.
     UnsupportedProtocol,
+    /// The organization takes only signed revisions on this branch or tag, and the revision is not
+    /// signed by a key of its author or organization.
+    SignatureRequired,
 }
 
 impl ProblemKind {
@@ -73,6 +76,7 @@ impl ProblemKind {
             Self::DigestMismatch => "digest-mismatch",
             Self::ManifestNotCanonical => "manifest-not-canonical",
             Self::UnsupportedProtocol => "unsupported-protocol",
+            Self::SignatureRequired => "signature-required",
         }
     }
 
@@ -97,6 +101,7 @@ impl ProblemKind {
             Self::DigestMismatch => "Digest mismatch",
             Self::ManifestNotCanonical => "Manifest not canonical",
             Self::UnsupportedProtocol => "Unsupported protocol version",
+            Self::SignatureRequired => "Signature required",
         }
     }
 
@@ -106,7 +111,6 @@ impl ProblemKind {
         match self {
             Self::InvalidRequest | Self::UnsupportedProtocol => StatusCode::BAD_REQUEST,
             Self::Unauthenticated => StatusCode::UNAUTHORIZED,
-            Self::Forbidden | Self::ViewOnly => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::SetupRequired => StatusCode::SERVICE_UNAVAILABLE,
             Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
@@ -117,6 +121,7 @@ impl ProblemKind {
             Self::Purged => StatusCode::GONE,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::DigestMismatch | Self::ManifestNotCanonical => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Forbidden | Self::ViewOnly | Self::SignatureRequired => StatusCode::FORBIDDEN,
         }
     }
 }

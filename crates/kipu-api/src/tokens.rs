@@ -28,7 +28,7 @@ use crate::settings::{
     page_not_found, store_failure, BrowserPost, EMPTY_DETAIL,
 };
 use crate::state::AppState;
-use crate::validate::FieldError;
+use crate::validate::{is_plain_text, FieldError};
 
 /// Longest lifetime a token may be given, in days. The token page offers lifetimes up to this.
 pub const MAX_TOKEN_DAYS: u32 = 365;
@@ -206,7 +206,7 @@ fn keep<T>(result: Result<T, FieldError>, errors: &mut Vec<FieldError>) -> Optio
 pub fn validate_name(raw: Option<&str>) -> Result<String, FieldError> {
     let name = raw.unwrap_or_default().trim();
     let length = name.chars().count();
-    if (1..=MAX_NAME_CHARS).contains(&length) && !name.chars().any(char::is_control) {
+    if (1..=MAX_NAME_CHARS).contains(&length) && is_plain_text(name) {
         Ok(name.to_owned())
     } else {
         Err(FieldError::new("name", NAME_MESSAGE))

@@ -259,6 +259,7 @@ async fn start_session(
     next: Option<&str>,
 ) -> Result<Response, MetaError> {
     state.throttle.record_success(handle);
+    let days = state.config.retention.session_days;
     let value = session::new_cookie_value();
     state
         .meta
@@ -267,7 +268,7 @@ async fn start_session(
             account_id: account.id,
             ip: None,
             user_agent: user_agent(headers),
-            expires_at: session::expires_at_from_now(),
+            expires_at: session::expires_at_from_now(days),
         })
         .await?;
     let actor = account.id.to_string();
@@ -277,7 +278,7 @@ async fn start_session(
         .append_audit(audit(&actor, SUCCEEDED_ACTION, target))
         .await?;
     let cookies = [
-        session::set_cookie(&value, secure(state)),
+        session::set_cookie(&value, secure(state), days),
         csrf::CLEAR_COOKIE.to_owned(),
     ];
     Ok(see_other_with_cookies(&safe_next(next), &cookies))

@@ -2,17 +2,20 @@
 //! Push: commit a directory as the next revision of a branch.
 
 use std::path::Path;
+use std::sync::Arc;
 
-use kipu_core::manifest::{Entry, Manifest, Mode};
+use kipu_core::manifest::{Entry, Manifest, Mode, Signature as CommitSignature};
+use kipu_core::signing::SecretKey;
 use kipu_core::timestamp::now_rfc3339;
 use kipu_core::wire::{CommitBody, TreeEntry};
-use kipu_core::{Digest, EntityId, IdKind};
+use kipu_core::{CoreError, Digest, EntityId, IdKind};
 use serde_json::Value;
 
 use crate::api::{self, Repo};
 use crate::error::{ClientError, Result};
 use crate::hashing::{hash_all, HashedFile};
 use crate::http::Http;
+use crate::keys::{registered_key_id, signature_for};
 use crate::scan::scan_dir;
 use crate::upload::{upload_missing, UploadStats};
 
@@ -22,7 +25,7 @@ const MANIFEST_FORMAT: u32 = 1;
 const DEFAULT_PARALLEL: usize = 4;
 
 /// Options for a push.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct PushOptions {
     /// Branch to move. The reference is `refs/heads/{branch}`.
     pub branch: String,
@@ -32,6 +35,12 @@ pub struct PushOptions {
     pub parallel: usize,
     /// Accepted for compatibility and ignored; always treated as `false`.
     pub offline_check: bool,
+    /// Key that signs the new revision. The key must be in use for the model, or the push fails
+    /// before anything is uploaded. Its secret never leaves the client.
+    pub signing_key: Option<Arc<SecretKey>>,
+    /// Free-form JSON stored in the manifest. It is part of the revision id, so it is covered by
+    /// the signature. At most 64 KiB in canonical form.
+    pub provenance: Option<Value>,
 }
 
 impl Default for PushOptions {
@@ -41,7 +50,31 @@ impl Default for PushOptions {
             message: String::new(),
             parallel: DEFAULT_PARALLEL,
             offline_check: false,
+            signing_key: None,
+            provenance: None,
         }
+    }
+}
+
+/// Options compare equal when their fields do, and their signing keys have the same public key.
+impl PartialEq for PushOptions {
+    fn eq(&self, other: &Self) -> bool {
+        self.branch == other.branch
+            && self.message == other.message
+            && self.parallel == other.parallel
+            && self.offline_check == other.offline_check
+            && self.provenance == other.provenance
+            && same_signing_key(self.signing_key.as_deref(), other.signing_key.as_deref())
+    }
+}
+
+impl Eq for PushOptions {}
+
+fn same_signing_key(a: Option<&SecretKey>, b: Option<&SecretKey>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.public() == b.public(),
+        _ => false,
     }
 }
 
@@ -82,14 +115,22 @@ pub(crate) async fn push(
     let files = hash_all(local, parallel).await?;
     let author = api::whoami(http).await?.id;
     let head = current_head(http, repo, &options.branch).await?;
+    let signer = match options.signing_key.as_deref() {
+        Some(key) => Some((registered_key_id(http, repo, key).await?, key)),
+        None => None,
+    };
     if let Some(head) = head {
         if tree_matches(http, repo, head, &files).await? {
             return Ok(unchanged_report(head, files.len()));
         }
     }
+    let built = build_manifest(&author, &files, options, head)?;
     let stats = upload_missing(http, repo, &files, parallel).await?;
-    let built = build_manifest(&author, &files, &options.message, head)?;
-    let revision = commit(http, repo, &options.branch, head, built).await?;
+    let signatures: Vec<CommitSignature> = signer
+        .map(|(key_id, key)| signature_for(key_id, key, &built.revision))
+        .into_iter()
+        .collect();
+    let revision = commit(http, repo, &options.branch, head, built, signatures).await?;
     Ok(changed_report(revision, head, &files, &stats))
 }
 
@@ -176,7 +217,7 @@ fn changed_report(
 fn build_manifest(
     author: &str,
     files: &[HashedFile],
-    message: &str,
+    options: &PushOptions,
     head: Option<Digest>,
 ) -> Result<BuiltManifest> {
     let mut entries: Vec<Entry> = files.iter().map(entry_of).collect();
@@ -186,14 +227,28 @@ fn build_manifest(
         author: EntityId::parse_as(IdKind::Account, author)?,
         created_at: now_rfc3339(),
         entries,
-        message: message.to_owned(),
+        message: options.message.clone(),
         parents: head.into_iter().collect(),
-        provenance: None,
+        provenance: options.provenance.clone(),
     };
-    let revision = manifest.revision_id()?;
+    let has_provenance = options.provenance.is_some();
+    let revision = manifest
+        .revision_id()
+        .map_err(|err| manifest_error(err, has_provenance))?;
     let body = serde_json::to_value(&manifest)
         .map_err(|err| ClientError::Protocol(format!("manifest does not serialize: {err}")))?;
     Ok(BuiltManifest { body, revision })
+}
+
+/// The core refuses a manifest with a provenance it cannot store, so its reason is about the
+/// provenance when one was given.
+fn manifest_error(err: CoreError, has_provenance: bool) -> ClientError {
+    match err {
+        CoreError::ManifestNotCanonical(reason) if has_provenance => {
+            ClientError::Provenance(format!("the provenance cannot be stored: {reason}"))
+        }
+        other => ClientError::from(other),
+    }
 }
 
 fn entry_of(file: &HashedFile) -> Entry {
@@ -212,6 +267,7 @@ async fn commit(
     branch: &str,
     head: Option<Digest>,
     built: BuiltManifest,
+    signatures: Vec<CommitSignature>,
 ) -> Result<Digest> {
     let body = CommitBody {
         ref_name: ref_name(branch),
@@ -219,11 +275,11 @@ async fn commit(
         manifest: built.body,
         changes: Vec::new(),
         message: None,
-        signatures: Vec::new(),
+        signatures,
     };
     let result = api::commit(http, repo, &body)
         .await
-        .map_err(refuse_moved_reference)?;
+        .map_err(refuse_commit)?;
     if result.revision != built.revision {
         return Err(ClientError::Protocol(format!(
             "server committed {} but the manifest hashes to {}",
@@ -233,8 +289,13 @@ async fn commit(
     Ok(result.revision)
 }
 
-/// A `409 ref-moved` becomes `RefMoved`, carrying the head the server names.
-fn refuse_moved_reference(err: ClientError) -> ClientError {
+/// Shown when the server refuses an unsigned commit without giving its own sentence.
+const SIGNATURE_REQUIRED_FALLBACK: &str =
+    "this organization takes only signed revisions on the default branch; push with a signing key";
+
+/// A `409 ref-moved` becomes `RefMoved`, carrying the head the server names. A `403
+/// signature-required` becomes `SignatureRequired`, with the server's sentence about what to do.
+fn refuse_commit(err: ClientError) -> ClientError {
     match err {
         ClientError::Problem {
             status: 409,
@@ -244,6 +305,16 @@ fn refuse_moved_reference(err: ClientError) -> ClientError {
         } if slug == "ref-moved" => ClientError::RefMoved {
             current: parse_current_head(&detail),
         },
+        ClientError::Problem {
+            status: 403,
+            slug,
+            detail,
+            ..
+        } if slug == "signature-required" => ClientError::SignatureRequired(if detail.is_empty() {
+            SIGNATURE_REQUIRED_FALLBACK.to_owned()
+        } else {
+            detail
+        }),
         other => other,
     }
 }

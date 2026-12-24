@@ -41,12 +41,17 @@ fn user(handle: &str, admin: bool, is_self: bool) -> UserRow<'_> {
         admin,
         created: "2026-12-01",
         is_self,
+        erased: false,
     }
+}
+
+fn overview(retention: &RetentionView<'_>) -> String {
+    overview_page(&admin(), &stats(), retention).into_string()
 }
 
 #[test]
 fn the_overview_shows_every_total() {
-    let out = overview_page(&admin(), &stats()).into_string();
+    let out = overview(&RetentionView::default());
     assert_document_rules(&out);
     assert!(out.contains("<title>Overview - Administration - Kipu</title>"));
     for (label, value) in [
@@ -64,9 +69,45 @@ fn the_overview_shows_every_total() {
 }
 
 #[test]
+fn the_retention_panel_shows_the_configured_values_and_notice_links() {
+    let retention = RetentionView {
+        session_days: 30,
+        audit_days: 365,
+        privacy_url: Some("https://example.org/privacy"),
+        terms_url: None,
+        abuse_contact: Some("abuse@example.org"),
+    };
+    let out = overview(&retention);
+    assert!(out.contains("Retention and notices"));
+    assert!(out.contains("30 days"));
+    assert!(out.contains("365 days"));
+    assert!(out.contains("href=\"https://example.org/privacy\""));
+    assert!(out.contains("href=\"mailto:abuse@example.org\""));
+    assert!(out.contains("Not set"));
+}
+
+#[test]
+fn audit_events_kept_for_good_and_a_single_day_are_worded_plainly() {
+    let forever = overview(&RetentionView::default());
+    assert!(forever.contains("Kept for good"));
+    assert!(forever.contains("7 days"));
+    let one_day = RetentionView {
+        session_days: 1,
+        audit_days: 1,
+        ..RetentionView::default()
+    };
+    let out = overview(&one_day);
+    assert!(out.contains("1 day"));
+    assert!(!out.contains("1 days"));
+}
+
+#[test]
 fn every_page_has_the_four_tabs_with_the_current_one_marked() {
     let pages = [
-        (overview_page(&admin(), &stats()), "/admin"),
+        (
+            overview_page(&admin(), &stats(), &RetentionView::default()),
+            "/admin",
+        ),
         (
             users_page(&admin(), &[], &NewUserValues::default(), &no_notice()),
             "/admin/users",
@@ -145,6 +186,33 @@ fn a_member_can_be_promoted_and_an_administrator_demoted_but_not_oneself() {
     assert!(out.contains(">Member<"));
     // The add form, the two role buttons, and the log out form of the account menu.
     assert_eq!(out.matches("name=\"csrf\" value=\"csrf-abc\"").count(), 4);
+}
+
+#[test]
+fn every_account_links_to_its_data_page_and_an_erased_one_has_no_actions() {
+    let erased = UserRow {
+        erased: true,
+        ..user("deleted-user-7", false, false)
+    };
+    let rows = [user("grace", false, false), erased];
+    let out = users_page(&admin(), &rows, &NewUserValues::default(), &no_notice()).into_string();
+    assert!(out.contains("href=\"/admin/users/grace/data\""));
+    assert!(!out.contains("href=\"/admin/users/deleted-user-7/data\""));
+    assert!(!out.contains("action=\"/admin/users/deleted-user-7/admin\""));
+    assert_eq!(out.matches("class=\"muted\">Erased<").count(), 1);
+}
+
+#[test]
+fn an_erased_account_row_has_no_role_form_even_when_it_is_an_administrator() {
+    let erased = UserRow {
+        erased: true,
+        ..user("deleted-user-8", true, false)
+    };
+    let out =
+        users_page(&admin(), &[erased], &NewUserValues::default(), &no_notice()).into_string();
+    assert!(out.contains(">Erased<"));
+    assert!(!out.contains("Remove admin</button>"));
+    assert!(!out.contains("/admin/users/deleted-user-8/"));
 }
 
 #[test]

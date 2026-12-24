@@ -2,6 +2,7 @@
 //! Kipu core: identifiers, digests, manifests, paths and roles.
 
 pub mod access;
+pub mod apr;
 pub mod card;
 pub mod digest;
 pub mod error;
@@ -11,6 +12,7 @@ pub mod manifest;
 pub mod names;
 pub mod org_access;
 pub mod path;
+pub mod provenance;
 pub mod role;
 pub mod signing;
 pub mod timestamp;

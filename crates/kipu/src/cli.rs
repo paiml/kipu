@@ -11,6 +11,7 @@ use tracing_subscriber::EnvFilter;
 
 use crate::cli_data::{BackupArgs, MigrateDbArgs, RestoreArgs};
 use crate::cli_jobs::{FsckArgs, GcArgs, MoveArgs};
+use crate::cli_keys::{KeyCommand, SignArgs};
 use crate::cli_lifecycle::{ModelLifecycle, PurgeArgs, TagCommand};
 use crate::cli_orgs::{AccessCommand, OrgCommand, TeamCommand};
 use crate::remote::{self, RepoRef, Target, DEFAULT_BRANCH};
@@ -88,6 +89,11 @@ pub(crate) enum Command {
     Restore(RestoreArgs),
     /// Apply pending database migrations, or with --check only list them.
     MigrateDb(MigrateDbArgs),
+    /// Create, register, list and revoke signing keys.
+    #[command(subcommand)]
+    Key(KeyCommand),
+    /// Sign a stored revision with the key in a file.
+    Sign(SignArgs),
 }
 
 /// Administration commands.
@@ -242,6 +248,13 @@ pub(crate) struct PushArgs {
         default_value = "Update from kipu push"
     )]
     pub(crate) message: String,
+    /// Private key file that signs the new revision. The key must be registered for the model.
+    #[arg(long, value_name = "FILE", env = "KIPU_SIGN_KEY")]
+    pub(crate) sign_key: Option<PathBuf>,
+    /// JSON file that says how the model was made. It is stored in the revision and shown on the
+    /// model page.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) provenance: Option<PathBuf>,
 }
 
 /// Arguments of `pull`.
@@ -368,6 +381,8 @@ pub(crate) async fn run() -> Result<()> {
         Command::Backup(args) => crate::commands_data::backup(args).await,
         Command::Restore(args) => crate::commands_data::restore(args).await,
         Command::MigrateDb(args) => crate::commands_data::migrate_db(args).await,
+        Command::Key(command) => crate::commands_keys::key(&global, command).await,
+        Command::Sign(args) => crate::commands_keys::sign(&global, args).await,
     }
 }
 

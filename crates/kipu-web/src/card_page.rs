@@ -3,6 +3,7 @@
 //! and the metadata rail. Every metadata string is escaped. Only `CardView::html`, which the
 //! Markdown renderer has already sanitized, is inserted unescaped.
 
+use kipu_core::signing::SignatureState;
 use maud::{html, Markup, PreEscaped};
 
 use crate::components::{banner, blank_slate, box_panel, command_snippet, BannerKind};
@@ -11,6 +12,7 @@ use crate::icons;
 use crate::layout::{page_for, Viewer};
 use crate::model_chrome::{model_header, Section};
 use crate::models::{empty_model, full_name, human_size, model_path, ModelHeader};
+use crate::trust::{apr_panel, provenance_panel, signature_badge, AprView, ProvenanceView};
 
 /// Units of `human_count`, base 1000, with their suffixes.
 const COUNT_UNITS: [(u128, &str); 6] = [
@@ -119,6 +121,12 @@ pub struct MetaPanel<'a> {
     pub parameters: Option<u64>,
     /// Tensor data types of the weights.
     pub dtypes: &'a [String],
+    /// What the signatures of the latest revision are worth; `None` when it is unsigned.
+    pub signature: Option<SignatureState>,
+    /// Provenance of the latest revision; an empty view shows no panel.
+    pub provenance: Option<&'a ProvenanceView<'a>>,
+    /// The `.apr` files of the latest revision that could be read.
+    pub apr: &'a [AprView<'a>],
 }
 
 /// Model card page: the model header and tabs, then the card with its states and the metadata
@@ -307,6 +315,11 @@ fn rail(meta: &MetaPanel<'_>) -> Markup {
             @if has_formats(meta) {
                 (rail_section("Formats", &formats_list(meta)))
             }
+            (rail_section("Signature", &signature_badge(meta.signature)))
+            @if let Some(view) = meta.provenance {
+                (provenance_panel(view))
+            }
+            (apr_panel(meta.apr))
         }
     }
 }
@@ -405,7 +418,7 @@ fn tag_pills(tags: &[String]) -> Markup {
 }
 
 /// Lineage list: each base model is a link when it has a usable address.
-fn lineage_list(models: &[BaseModel<'_>]) -> Markup {
+pub(crate) fn lineage_list(models: &[BaseModel<'_>]) -> Markup {
     html! {
         ul class="rail-list" {
             @for model in models {
@@ -422,7 +435,7 @@ fn lineage_list(models: &[BaseModel<'_>]) -> Markup {
 }
 
 /// Plain list of names.
-fn string_list(items: &[String]) -> Markup {
+pub(crate) fn string_list(items: &[String]) -> Markup {
     html! {
         ul class="rail-list" {
             @for item in items {

@@ -92,7 +92,9 @@ pub(crate) fn whoami(handle: &str, id: &str, admin: bool) -> String {
 /// The message a user sees for a failed client call. It never includes the token.
 pub(crate) fn explain(err: ClientError) -> String {
     match err {
-        ClientError::Config(reason) => reason,
+        ClientError::Config(reason)
+        | ClientError::SignatureRequired(reason)
+        | ClientError::Provenance(reason) => reason,
         ClientError::Io(err) => format!("local file error: {err}"),
         ClientError::Http(err) => format!("cannot reach the server: {err}"),
         ClientError::Problem {
@@ -112,6 +114,7 @@ pub(crate) fn explain(err: ClientError) -> String {
             "nothing to commit: the directory holds no files".to_owned()
         }
         ClientError::InvalidPath(reason) => format!("invalid path: {reason}"),
+        err @ ClientError::UnregisteredKey { .. } => err.to_string(),
     }
 }
 

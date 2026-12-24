@@ -10,15 +10,21 @@ use kipu_core::card::{parse_card, parse_model_ref, CardMeta};
 use kipu_core::formats::{
     detect, merge, safetensors_header_len, summarize_safetensors, FileFormat, TensorSummary,
 };
+use kipu_core::provenance::Provenance;
+use kipu_core::signing::SignatureState;
 use kipu_core::{urls, Digest};
 use kipu_meta::{EntryRow, Repo};
 use kipu_storage::collect;
 
-use crate::auth::Auth;
+use crate::apr_files::{self, AprFile};
+use crate::auth::{percent_encode, Auth};
 use crate::history::{self, HistoryError};
 use crate::models::can_see;
+use crate::signatures;
 use crate::state::AppState;
 
+/// Most base models that are looked up for one list.
+const MAX_LINKED_BASES: usize = 20;
 /// The card file at the top of a repository.
 pub(crate) const CARD_PATH: &str = "README.md";
 /// Largest card that is read and rendered, in bytes.
@@ -54,6 +60,14 @@ pub(crate) struct CardData {
     pub(crate) tensors: Option<TensorSummary>,
     /// Each `base_model` with the page it links to when it is a visible model on this instance.
     pub(crate) base_models: Vec<(String, Option<String>)>,
+    /// What the signatures of the revision are worth; `None` when it is unsigned.
+    pub(crate) signature: Option<SignatureState>,
+    /// Provenance recorded with the revision; empty when it has none.
+    pub(crate) provenance: Provenance,
+    /// Each provenance base model with its link, as for `base_models`.
+    pub(crate) provenance_bases: Vec<(String, Option<String>)>,
+    /// The `.apr` files of the revision that could be read.
+    pub(crate) apr: Vec<AprFile>,
 }
 
 /// Load the card and derived metadata of `revision`. `base_path` is where relative links in the
@@ -69,9 +83,21 @@ pub(crate) async fn load(
     let entries = meta_store.list_entries(repo.id, revision).await?;
     let manifest = history::load_manifest(meta_store, repo.id, revision).await?;
     let revision_count = meta_store.count_revisions(repo.id).await?;
+    let found = signatures::read(state, repo, &[(revision, manifest.author)]).await?;
     let (outcome, card) = read_card(state, repo, &entries, base_path).await;
     let base_models = base_model_links(state, auth, &card.meta.base_model).await;
+    let provenance = manifest
+        .provenance
+        .as_ref()
+        .map_or_else(Provenance::default, Provenance::from_value);
+    let provenance_bases = base_model_links(state, auth, &provenance.base_models).await;
     Ok(CardData {
+        signature: found
+            .get(&revision)
+            .and_then(|infos| signatures::summary(infos)),
+        provenance,
+        provenance_bases,
+        apr: apr_files::load(state, repo, &entries).await,
         outcome,
         html: card.html,
         warnings: card.warnings,
@@ -172,7 +198,7 @@ async fn header_summary(state: &AppState, repo: &Repo, entry: &EntryRow) -> Opti
     summarize_safetensors(&header)
 }
 
-async fn read_range(
+pub(crate) async fn read_range(
     state: &AppState,
     repo: &Repo,
     blake3: &Digest,
@@ -183,29 +209,47 @@ async fn read_range(
     collect(stream).await.ok()
 }
 
-/// Each `base_model`, linked when it names a model on this instance that the caller may see.
-async fn base_model_links(
+/// Each base model text, linked when it names a model on this instance that the caller may see.
+/// Only the first [`MAX_LINKED_BASES`] are looked up.
+pub(crate) async fn base_model_links(
     state: &AppState,
     auth: &Auth,
-    base_models: &[String],
+    texts: &[String],
 ) -> Vec<(String, Option<String>)> {
-    let mut links = Vec::with_capacity(base_models.len());
-    for text in base_models {
-        let href = match parse_model_ref(text) {
-            Some((namespace, name)) => visible_href(state, auth, &namespace, &name).await,
-            None => None,
+    let mut links = Vec::with_capacity(texts.len());
+    for (at, text) in texts.iter().enumerate() {
+        let href = if at < MAX_LINKED_BASES {
+            base_href(state, auth, text).await
+        } else {
+            None
         };
         links.push((text.clone(), href));
     }
     links
 }
 
-async fn visible_href(
-    state: &AppState,
-    auth: &Auth,
-    namespace: &str,
-    name: &str,
-) -> Option<String> {
-    let repo = state.meta.get_repo(namespace, name).await.ok().flatten()?;
-    can_see(auth, &repo).then(|| urls::model_path(&repo.namespace, &repo.name))
+/// The page of a base model named `ns/name` or `ns/name@revision`, which is the model at that
+/// revision. `None` for text that is not a model reference, a model that does not exist, and
+/// one the caller may not see: all three are shown as plain text.
+async fn base_href(state: &AppState, auth: &Auth, text: &str) -> Option<String> {
+    let (model, revision) = match text.split_once('@') {
+        Some((model, revision)) if !revision.is_empty() => (model, Some(revision)),
+        Some(_) => return None,
+        None => (text, None),
+    };
+    let (namespace, name) = parse_model_ref(model)?;
+    let repo = state
+        .meta
+        .get_repo(&namespace, &name)
+        .await
+        .ok()
+        .flatten()?;
+    if !can_see(auth, &repo) {
+        return None;
+    }
+    let path = urls::model_path(&repo.namespace, &repo.name);
+    Some(match revision {
+        Some(revision) => format!("{path}?revision={}", percent_encode(revision)),
+        None => path,
+    })
 }

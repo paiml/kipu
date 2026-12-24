@@ -20,6 +20,8 @@ const SYSTEM: &str = "system";
 const DAILY_CHECK: Duration = Duration::from_hours(1);
 /// Time between two daily runs.
 const DAILY_SECONDS: i64 = 24 * 60 * 60;
+/// The audit event written when retention removes audit events.
+const AUDIT_EXPIRE: &str = "audit.expire";
 /// What the report of a job says when the database failed under it.
 const STORE_FAILED: &str = "The database could not be read or written. See the server log.";
 const KIND_DETAIL: &str = "kind must be gc or fsck.";
@@ -281,15 +283,69 @@ pub(crate) fn info_of(job: &Job) -> JobInfo {
     }
 }
 
-/// Start a garbage collection whenever the last one is a day old, for as long as the server runs.
-/// Marking needs regular runs: the grace period counts from the run that first saw something
-/// unused.
+/// What one retention round removed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Retired {
+    /// Web sessions whose time ran out.
+    pub(crate) sessions: u64,
+    /// Audit events older than `[retention] audit_days`.
+    pub(crate) audit_events: u64,
+}
+
+/// Delete what has reached the end of its retention: sessions past their expiry, and, when
+/// `audit_days` is set, audit events older than that. When audit events were removed, one
+/// `audit.expire` event by `system` records how many. Nothing is deleted when the retention keeps
+/// everything.
+pub(crate) async fn end_retention(state: &AppState) -> Result<Retired, MetaError> {
+    let now = timestamp::now_rfc3339();
+    let sessions = state.meta.delete_expired_sessions(&now).await?;
+    let audit_events = delete_old_audit(state, &now).await?;
+    if audit_events > 0 {
+        let detail = json!({"events": audit_events}).to_string();
+        audit(
+            state,
+            SYSTEM,
+            AUDIT_EXPIRE,
+            "audit_events".to_owned(),
+            detail,
+        )
+        .await?;
+    }
+    Ok(Retired {
+        sessions,
+        audit_events,
+    })
+}
+
+/// Remove the audit events older than the configured audit retention. Zero keeps them all.
+async fn delete_old_audit(state: &AppState, now: &str) -> Result<u64, MetaError> {
+    let days = state.config.retention.audit_days;
+    if days == 0 {
+        return Ok(0);
+    }
+    let Some(cutoff) = plus_seconds(now, -days * DAILY_SECONDS) else {
+        return Ok(0);
+    };
+    state.meta.delete_audit_before(&cutoff).await
+}
+
+/// Start a garbage collection whenever the last one is a day old, for as long as the server runs,
+/// and end what retention has due in every round. Marking needs regular runs: the grace period
+/// counts from the run that first saw something unused. A failure is logged and the loop goes on.
 pub(crate) async fn run_daily(state: AppState) {
     loop {
-        if let Err(err) = start_when_due(&state).await {
-            tracing::warn!(?err, "the daily garbage collection did not start");
-        }
+        maintenance_round(&state).await;
         tokio::time::sleep(DAILY_CHECK).await;
+    }
+}
+
+/// One round of the hourly loop: the daily garbage collection when it is due, and retention.
+async fn maintenance_round(state: &AppState) {
+    if let Err(err) = start_when_due(state).await {
+        tracing::warn!(?err, "the daily garbage collection did not start");
+    }
+    if let Err(err) = end_retention(state).await {
+        tracing::error!(error = %err, "ending retention failed");
     }
 }
 

@@ -34,6 +34,8 @@ The server reads one TOML file. The example is [deploy/kipu.example.toml](../dep
 | `[server] listen` | Address to bind. Defaults to loopback, `127.0.0.1:8080`. |
 | `[server] base_url` | Public address that users and clients see. |
 | `[database]` | `url` and, for PostgreSQL, `password`; see [Database](#database). Defaults to the SQLite file `{data_dir}/kipu.db`. |
+| `[retention]` | How long sessions and audit events are kept; see [Personal data](#personal-data). |
+| `[notices]` | Links to a privacy notice, terms and an abuse contact; see [Personal data](#personal-data). |
 | `[gc]` | Garbage collection; see [Storage maintenance](#storage-maintenance). |
 | `[storage.<name>]` | A blob backend. `kind = "local"` needs `root`; for `kind = "s3"` see [S3-compatible storage](#s3-compatible-storage). A network share is a `local` backend; see [Network shares](#network-shares). When any backend is configured, one must be named `default`: new models use it unless told otherwise. |
 
@@ -126,6 +128,23 @@ Containers and CI can skip the wizard in either of two ways. Both mark setup com
 
 Setup asks who may create organizations: instance administrators only, or any account. Whoever creates one becomes its owner and runs it from then on: people join by accepting an invitation, and roles are managed under `/orgs` or with `kipu org`, `kipu team` and `kipu model access`. An instance administrator can manage every organization, for example when its only owner has left. An organization can be deleted once it has no models left. A soft-deleted model still counts until an instance administrator removes it for good with `DELETE /api/v1/admin/models/{namespace}/{name}`.
 
+### Signed revisions
+
+People sign what they push with an Ed25519 key of their own:
+
+```sh
+kipu key generate signing.pem                       # the private key stays in this file
+kipu key add signing.pem --name laptop              # registers the public half
+kipu push ./model --to acme/bert --sign-key signing.pem
+kipu sign acme/bert@main --key signing.pem          # signs a revision that is already there
+```
+
+- The API token that registers a key needs the scope `tokens:manage`, or `orgs:admin` for a key of an organization.
+- Keys are also managed in the browser, under Signing keys in the account menu and on the Keys tab of an organization. With `--org acme`, an owner registers a key for the organization, which then counts for every revision of its models, whoever pushes it. That suits a build server.
+- An organization's owner can turn on **Require signed revisions** in its settings. Unsigned pushes to default branches and unsigned tags are then refused. Revisions from before stay where they are.
+- Revoking a key changes how its earlier signatures are shown, and they no longer satisfy that setting. The revisions stay available.
+- `--provenance FILE` stores a JSON file in the revision that says how the model was made, for example `{"builder": "ci 4711", "base_models": ["acme/base"], "datasets": ["acme/text"]}`.
+
 ### Lost administrator password (planned)
 
 Run `kipu admin reset-password {handle}` on the server host. It needs filesystem access to the data directory. Physical or shell access to the host is the root of trust, as with a CI server.
@@ -150,6 +169,26 @@ To restore:
 4. Start the server and run `kipu fsck`, which reports any file that is missing.
 
 Everybody has to sign in again after a restore. API tokens keep working.
+
+## Personal data
+
+Kipu stores for each account its handle, display name, email address, password hash, sessions (with address and browser name), tokens, signing keys, memberships and roles, and the audit events it caused.
+
+```toml
+[retention]
+session_days = 7     # how long a sign-in lasts, 1 to 365 days
+audit_days = 365     # how long audit events are kept; 0, the default, keeps them for good
+
+[notices]
+privacy_url = "https://example.org/privacy"
+terms_url = "https://example.org/terms"
+abuse_contact = "abuse@example.org"
+```
+
+- The links appear in the footer of every page and on the sign-in page. A link that is not set is not shown.
+- People find **Your data** in the account menu: a download of everything stored about them, and the form that erases the account. An instance administrator finds the same for each account under Administration, Users.
+- An erasure cannot be undone. It is refused while the account has models, is the only owner of an organization or is the last administrator. Models that were deleted and could still be restored are removed for good.
+- **What an erasure does not reach.** Audit events from before it can still name the old handle until `audit_days` has passed. Text that people wrote themselves, such as commit messages and model cards, is not searched. Backups made earlier hold the account, and restoring one brings it back, so repeat the erasure after a restore.
 
 ## Upgrades
 

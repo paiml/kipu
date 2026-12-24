@@ -11,6 +11,7 @@ use crate::components::{
 };
 use crate::icons;
 use crate::layout::{logo, page_bare, page_for, Viewer};
+use crate::notices::notice_links;
 
 /// Every scope a personal access token can carry, in the order the form lists them.
 pub const TOKEN_SCOPES: [&str; 6] = [
@@ -65,7 +66,7 @@ pub struct AccountView<'a> {
 }
 
 /// Outcome of the last form submit on a page: an optional success message and field errors.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct FormNotice<'a> {
     /// Message shown in a success banner.
     pub success: Option<&'a str>,
@@ -136,6 +137,7 @@ pub fn login_page(form: &LoginForm<'_>) -> Markup {
                     }
                     p class="glass-foot" { a href="/models" { "Browse models without logging in" } }
                 }
+                (notice_links())
             }
         },
     )
@@ -156,8 +158,17 @@ pub fn account_page(
             (notice_banners(notice, &ACCOUNT_FIELDS))
             (box_panel("Profile", &profile_form(viewer, account, notice)))
             (box_panel("Password", &password_form(viewer, notice)))
+            (box_panel("Your data", &data_panel()))
         },
     )
+}
+
+/// Link to the personal data page, where the account is downloaded or erased.
+fn data_panel() -> Markup {
+    html! {
+        p { "See what this registry stores about you, download a copy, or delete your account." }
+        p { a href="/settings/privacy" { "Your data" } }
+    }
 }
 
 /// Profile form: the handle as read-only text, then the display name and email.
@@ -681,6 +692,37 @@ mod tests {
     fn account_page_offers_no_sign_in_link() {
         let out = account_page(&member(), &account(), &no_notice()).into_string();
         assert!(!out.contains("href=\"/login\""));
+    }
+
+    #[test]
+    fn account_page_links_to_the_personal_data_page() {
+        let out = account_page(&member(), &account(), &no_notice()).into_string();
+        assert!(out.contains("<a href=\"/settings/privacy\">Your data</a>"));
+    }
+
+    #[tokio::test]
+    async fn login_card_shows_notice_links_only_inside_a_scope() {
+        use crate::notices::{with_notices, SiteNotices};
+        use std::sync::Arc;
+        let notices = SiteNotices {
+            terms_url: Some("https://example.org/terms".to_owned()),
+            ..SiteNotices::default()
+        };
+        let render = || {
+            login_page(&LoginForm {
+                error: None,
+                handle: "",
+                csrf: "c",
+                next: None,
+            })
+            .into_string()
+        };
+        let inside = with_notices(Arc::new(notices), async { render() }).await;
+        let card_end = inside.find("class=\"glass-foot\"").expect("card");
+        let notes = inside.find("aria-label=\"Notices\"").expect("notices");
+        assert!(card_end < notes, "the links sit under the card");
+        assert!(inside.contains("href=\"https://example.org/terms\""));
+        assert!(!render().contains("aria-label=\"Notices\""));
     }
 
     #[test]

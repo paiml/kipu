@@ -406,6 +406,19 @@ code {
   margin: 0;
 }
 
+.notices ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notices a {
+  color: inherit;
+}
+
 @media (min-width: 768px) {
   .header-inner {
     flex-wrap: nowrap;
@@ -530,6 +543,11 @@ code {
   color: var(--ink-muted);
 }
 
+.badge-danger {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
 .counter {
   display: inline-flex;
   align-items: center;
@@ -637,6 +655,7 @@ code {
 }
 
 .model-summary {
+  overflow-wrap: anywhere;
   flex-basis: 100%;
   margin: 0;
   color: var(--ink-muted);
@@ -1982,6 +2001,10 @@ select.input {
   border-color: var(--line-strong);
 }
 
+:root .badge-danger {
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+}
+
 /* ---------- Repository head: "owner / name" on one line, actions on the right ---------- */
 :root .breadcrumb:has(+ .model-head) {
   display: none;
@@ -2572,8 +2595,10 @@ select.input {
 
 .glass-backdrop {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: var(--space-4);
   min-height: 100vh;
   padding: var(--space-6) clamp(16px, 8vw, 128px);
   background:
@@ -2656,6 +2681,15 @@ select.input {
   color: var(--ink-meta);
   font-size: var(--text-small);
   text-align: center;
+}
+
+.glass-backdrop > .notices {
+  color: var(--ink-meta);
+  font-size: var(--text-small);
+}
+
+.glass-backdrop > .notices ul {
+  justify-content: center;
 }
 
 /* ---------- Administration ---------- */
@@ -2890,4 +2924,25 @@ select.input {
 .job-progress p {
   margin: var(--space-2) 0 0;
   color: var(--ink-muted);
+}
+
+/* ---------- Signing keys and trust panels ---------- */
+.key-input {
+  width: 100%;
+  min-height: 9em;
+  padding: var(--space-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  font: 400 var(--text-small) / 1.4 var(--font-mono);
+  resize: vertical;
+}
+
+.key-input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.apr-file + .apr-file {
+  margin-top: var(--space-3);
 }

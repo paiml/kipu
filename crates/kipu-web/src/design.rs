@@ -2,6 +2,7 @@
 //! The `/_design` gallery: every component, every visibility badge and every banner,
 //! rendered in whichever theme the visitor has selected.
 
+use kipu_core::signing::SignatureState;
 use kipu_core::Visibility;
 use maud::{html, Markup};
 
@@ -12,6 +13,7 @@ use crate::components::{
     BannerKind, ButtonVariant, CheckboxField, Field, FileEntry, ModelRow, SelectField, Tab,
     VISIBILITIES,
 };
+use crate::trust::signature_badge;
 use crate::{icons, layout};
 
 /// Design system page listing every component.
@@ -26,6 +28,7 @@ pub fn design_gallery() -> Markup {
             }
             (section("Buttons", &buttons()))
             (section("Visibility badges", &badges()))
+            (section("Signature badges", &signature_badges()))
             (section("Banners", &banners()))
             (section("Tabs", &tab_demo()))
             (section("Boxes and model rows", &boxes()))
@@ -68,6 +71,19 @@ fn badges() -> Markup {
             @for visibility in VISIBILITIES {
                 (visibility_badge(visibility))
             }
+        }
+    }
+}
+
+/// One signature badge per state, and the unsigned badge.
+fn signature_badges() -> Markup {
+    html! {
+        div class="gallery-row" {
+            (signature_badge(Some(SignatureState::Verified)))
+            (signature_badge(Some(SignatureState::RevokedKey)))
+            (signature_badge(Some(SignatureState::UnknownKey)))
+            (signature_badge(Some(SignatureState::Invalid)))
+            (signature_badge(None))
         }
     }
 }

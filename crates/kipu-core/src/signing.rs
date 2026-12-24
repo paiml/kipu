@@ -53,6 +53,19 @@ impl SignatureState {
             Self::Invalid => "invalid",
         }
     }
+
+    /// The state with the wire name `name`, when there is one.
+    #[must_use]
+    pub fn parse(name: &str) -> Option<Self> {
+        [
+            Self::Verified,
+            Self::RevokedKey,
+            Self::UnknownKey,
+            Self::Invalid,
+        ]
+        .into_iter()
+        .find(|state| state.as_str() == name)
+    }
 }
 
 /// A public key that is a valid point on the curve.
@@ -60,8 +73,9 @@ impl SignatureState {
 pub struct PublicKey(VerifyingKey);
 
 impl PublicKey {
-    /// Read a public key in any of the accepted forms. The private key of a pair is refused with a
-    /// message that says so, because pasting it is an easy mistake.
+    /// Read a public key from PEM text, or from the base64 of its DER form. The private key of a
+    /// pair is refused with a message that says so, because pasting it is an easy mistake. So are
+    /// 32 bytes without any mark, because a private key looks the same.
     pub fn parse(text: &str) -> Result<Self> {
         let body = pem_body(text)?;
         if body.label.is_some_and(is_secret_label) {
@@ -71,6 +85,15 @@ impl PublicKey {
         }
         let bytes = key_bytes(&body.text, &SPKI_PREFIX)
             .ok_or(CoreError::InvalidKey("this is not an Ed25519 public key"))?;
+        let marked = body.label.is_some()
+            || STANDARD
+                .decode(&body.text)
+                .is_ok_and(|der| der.starts_with(&SPKI_PREFIX));
+        if !marked {
+            return Err(CoreError::InvalidKey(
+                "32 bare bytes could be a private key; use the text that kipu key generate prints, or a PEM file",
+            ));
+        }
         Self::from_bytes(&bytes)
     }
 
@@ -83,10 +106,13 @@ impl PublicKey {
         Ok(Self(key))
     }
 
-    /// The key as base64, which is the stored form.
+    /// The base64 of the key's DER form, on one line. This is the stored form, and it says that it
+    /// is a public key.
     #[must_use]
     pub fn to_base64(&self) -> String {
-        STANDARD.encode(self.0.as_bytes())
+        let mut der = SPKI_PREFIX.to_vec();
+        der.extend_from_slice(self.0.as_bytes());
+        STANDARD.encode(der)
     }
 
     /// `SHA256:` and the unpadded base64 of the SHA-256 of the key bytes.

@@ -19,6 +19,7 @@ use kipu_core::Digest;
 use serde_json::json;
 use tokio::net::TcpListener;
 
+use crate::mock_keys::{self, KeyState};
 use crate::mock_lifecycle;
 use crate::mock_orgs::{self, OrgState};
 use crate::mock_routes;
@@ -103,6 +104,8 @@ pub(crate) struct MockState {
     pub(crate) log: Vec<String>,
     /// How many requests carried a `Range` header.
     pub(crate) ranges: usize,
+    /// Signing keys, signatures and the manifests of accepted commits.
+    pub(crate) keys: KeyState,
 }
 
 impl MockState {
@@ -215,10 +218,7 @@ fn router(state: Shared) -> Router {
             "/api/v1/models/{ns}/{name}/preupload",
             post(mock_transfer::preupload),
         )
-        .route(
-            "/api/v1/models/{ns}/{name}/commit",
-            post(mock_transfer::commit),
-        )
+        .route("/api/v1/models/{ns}/{name}/commit", post(mock_keys::commit))
         .route(
             "/api/v1/uploads/{id}/parts/{n}",
             put(mock_transfer::put_part),
@@ -233,6 +233,7 @@ fn router(state: Shared) -> Router {
         )
         .merge(model_routes())
         .merge(mock_orgs::routes())
+        .merge(mock_keys::routes())
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             check_headers,

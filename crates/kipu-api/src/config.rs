@@ -10,9 +10,11 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
+use kipu_web::notices::SiteNotices;
 use serde::Deserialize;
 
 use crate::database_settings::{resolve_database, DatabaseConfig, DATABASE_FILE};
+use crate::policy_settings::{resolve_notices, resolve_retention, RawNotices, RetentionConfig};
 use crate::s3_settings::{S3Settings, SettingsError};
 
 /// Files searched, in order, when no `--config` path is given.
@@ -41,6 +43,10 @@ pub struct Config {
     pub limits: Limits,
     /// Garbage collection.
     pub gc: GcConfig,
+    /// How long sessions and audit events are kept.
+    pub retention: RetentionConfig,
+    /// Links and contacts shown in the page footers.
+    pub notices: SiteNotices,
 }
 
 /// The `[gc]` table: when garbage collection may remove what is unused.
@@ -189,6 +195,22 @@ pub enum ConfigError {
     /// `gc.grace_days` is below zero.
     #[error("gc.grace_days must be 0 or more")]
     NegativeGrace,
+    /// A `[retention]` value is outside the range it may take.
+    #[error("retention.{key} must be {rule}")]
+    Retention {
+        /// Key within `[retention]`.
+        key: &'static str,
+        /// The values that are accepted.
+        rule: &'static str,
+    },
+    /// A `[notices]` value is not an address the footer can link to.
+    #[error("notices.{key} must be {rule}")]
+    Notice {
+        /// Key within `[notices]`.
+        key: &'static str,
+        /// The addresses that are accepted.
+        rule: &'static str,
+    },
 }
 
 impl Config {
@@ -205,6 +227,8 @@ impl Config {
             bootstrap: None,
             limits: Limits::default(),
             gc: GcConfig::default(),
+            retention: RetentionConfig::default(),
+            notices: SiteNotices::default(),
             data_dir,
         }
     }
@@ -274,6 +298,8 @@ struct RawConfig {
     bootstrap: Option<RawBootstrap>,
     limits: Limits,
     gc: GcConfig,
+    retention: RetentionConfig,
+    notices: RawNotices,
 }
 
 /// Raw `[server]` table.
@@ -327,6 +353,8 @@ impl RawConfig {
         let bootstrap = resolve_bootstrap(self.bootstrap)?;
         let limits = resolve_limits(self.limits)?;
         let gc = resolve_gc(self.gc)?;
+        let retention = resolve_retention(self.retention)?;
+        let notices = resolve_notices(self.notices)?;
         Ok(Config {
             data_dir,
             server: ServerConfig { listen, base_url },
@@ -335,6 +363,8 @@ impl RawConfig {
             bootstrap,
             limits,
             gc,
+            retention,
+            notices,
         })
     }
 }

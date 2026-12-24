@@ -13,6 +13,7 @@ use kipu_meta::{MetaError, MetadataStore, PgStore, Repo, SqliteStore};
 use kipu_storage::{BlobStore, LocalStore};
 use tokio::sync::{Mutex, MutexGuard};
 
+use crate::apr_files::AprCache;
 use crate::blob_locks::BlobLocks;
 use crate::blob_stores::BlobStores;
 use crate::config::{Config, StorageKind};
@@ -40,6 +41,8 @@ pub struct AppState {
     pub setup: Arc<SetupGate>,
     /// Failed sign-in attempts per handle, counted in memory.
     pub throttle: Arc<LoginThrottle>,
+    /// Header and metadata of `.apr` files already read, by blob digest.
+    pub(crate) apr_cache: Arc<AprCache>,
 }
 
 impl AppState {
@@ -63,6 +66,7 @@ impl AppState {
             blob_locks: Arc::new(BlobLocks::default()),
             setup: Arc::new(SetupGate::new(token)),
             throttle: Arc::new(LoginThrottle::new()),
+            apr_cache: Arc::new(AprCache::default()),
         })
     }
 }

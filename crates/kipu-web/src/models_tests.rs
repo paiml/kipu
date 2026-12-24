@@ -10,6 +10,11 @@ use crate::layout::assert_document_rules;
 pub(crate) const PAYLOAD: &str = "<script>alert(1)</script>";
 /// The same payload after escaping.
 pub(crate) const ESCAPED: &str = "&lt;script&gt;alert(1)&lt;/script&gt;";
+/// No signatures and no provenance, for revision pages that show neither.
+const NO_TRUST: RevisionTrust<'static> = RevisionTrust {
+    signatures: &[],
+    provenance: None,
+};
 /// A BLAKE3 digest as bare hex.
 const DIGEST: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 /// A prefixed revision id built from `DIGEST`.
@@ -133,6 +138,7 @@ fn row<'a>(path: &'a str, download: Option<&'a str>) -> FileRow<'a> {
 /// A commit whose revision is `REVISION`, by `ada`, at a fixed time.
 fn commit<'a>(message: &'a str, href: &'a str) -> CommitRow<'a> {
     CommitRow {
+        signature: None,
         revision: REVISION,
         message,
         author: "ada",
@@ -182,7 +188,7 @@ fn all_pages() -> Vec<(&'static str, String)> {
         ),
         (
             "revision",
-            revision_page(Some(&viewer()), &header(), &commits[0], &files).into_string(),
+            revision_page(Some(&viewer()), &header(), &commits[0], &files, &NO_TRUST).into_string(),
         ),
         (
             "view-only files",
@@ -693,6 +699,7 @@ fn revision_page_titles_with_the_message_and_shows_meta_and_files() {
         &header(),
         &commit("Add weights", "/r"),
         &files,
+        &NO_TRUST,
     )
     .into_string();
     assert!(out.contains("<h1 class=\"page-title\">Add weights</h1>"));
@@ -709,7 +716,14 @@ fn revision_page_titles_with_the_message_and_shows_meta_and_files() {
 
 #[test]
 fn revision_page_with_no_message_titles_with_a_dash() {
-    let out = revision_page(Some(&viewer()), &header(), &commit("", "/r"), &[]).into_string();
+    let out = revision_page(
+        Some(&viewer()),
+        &header(),
+        &commit("", "/r"),
+        &[],
+        &NO_TRUST,
+    )
+    .into_string();
     assert!(out.contains("<h1 class=\"page-title\">-</h1>"));
     assert!(out.contains("This revision has no files."));
 }
@@ -721,7 +735,7 @@ fn revision_page_shows_the_view_only_note_and_no_downloads() {
         ..header()
     };
     let files = [row("data.bin", None)];
-    let out = revision_page(None, &view_only, &commit("m", "/r"), &files).into_string();
+    let out = revision_page(None, &view_only, &commit("m", "/r"), &files, &NO_TRUST).into_string();
     assert!(out.contains("File downloads are disabled for this model"));
     assert!(!out.contains("aria-label=\"Download"));
 }
@@ -734,7 +748,7 @@ fn revision_page_escapes_its_commit_and_files() {
         ..commit(PAYLOAD, "/r")
     };
     let files = [row(PAYLOAD, Some("/d"))];
-    let out = revision_page(Some(&viewer()), &header(), &hostile, &files).into_string();
+    let out = revision_page(Some(&viewer()), &header(), &hostile, &files, &NO_TRUST).into_string();
     assert_model_rules(&out);
     assert!(!out.contains("<script>alert(1)"));
     assert!(out.contains(ESCAPED));
@@ -790,8 +804,14 @@ fn the_model_head_carries_an_owner_path_only_on_the_name_title() {
     let out = model_files_page(None, &header(), &[row("a.bin", None)]).into_string();
     assert!(out.contains("class=\"model-path\""));
     assert!(out.contains("<a href=\"/models/ada\">ada</a>"));
-    let revision =
-        revision_page(None, &header(), &commit("A commit message", "/r"), &[]).into_string();
+    let revision = revision_page(
+        None,
+        &header(),
+        &commit("A commit message", "/r"),
+        &[],
+        &NO_TRUST,
+    )
+    .into_string();
     assert!(
         !revision.contains("model-path"),
         "a commit title is not the model name"
@@ -807,4 +827,24 @@ fn a_purged_file_says_so_instead_of_offering_a_download() {
     let out = model_files_page(Some(&viewer()), &header(), &files).into_string();
     assert!(out.contains("Purged"));
     assert!(!out.contains("aria-label=\"Download gone.bin\""));
+}
+
+#[test]
+fn commit_list_and_revision_show_the_signature_state() {
+    let signed = CommitRow {
+        signature: Some(kipu_core::signing::SignatureState::Invalid),
+        ..commit("Add weights", "/r")
+    };
+    let out = model_commits_page(Some(&viewer()), &header(), &[signed], None).into_string();
+    assert!(out.contains("<span>Invalid signature</span>"), "{out}");
+    let out = revision_page(
+        Some(&viewer()),
+        &header(),
+        &commit("A", "/r"),
+        &[],
+        &NO_TRUST,
+    )
+    .into_string();
+    assert!(out.contains("<dt>Signature</dt>"), "{out}");
+    assert!(out.contains("<span>Unsigned</span>"), "{out}");
 }

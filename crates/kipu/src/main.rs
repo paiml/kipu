@@ -4,17 +4,21 @@
 mod cli;
 mod cli_data;
 mod cli_jobs;
+mod cli_keys;
 mod cli_lifecycle;
 mod cli_orgs;
 mod commands;
 mod commands_data;
 mod commands_jobs;
+mod commands_keys;
 mod commands_lifecycle;
 mod commands_orgs;
 #[cfg(test)]
 mod data_tests;
 #[cfg(test)]
 mod jobs_tests;
+#[cfg(test)]
+mod keys_tests;
 #[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]

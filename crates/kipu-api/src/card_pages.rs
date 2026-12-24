@@ -10,7 +10,9 @@ use kipu_meta::Repo;
 use kipu_web::card_page::{
     model_card_page, BaseModel, CardState, CardView, FormatRow, MetaPanel, ResultRow,
 };
+use kipu_web::trust::{AprView, ProvenanceView};
 
+use crate::apr_files::AprFile;
 use crate::auth::percent_encode;
 use crate::card_data::{self, CardData, CardOutcome};
 use crate::history::{self, HistoryError};
@@ -102,6 +104,57 @@ async fn load(
     card_data::load(state, auth, repo, head, &base_path).await
 }
 
+/// The rows of the rail that come from the loaded data. They are owned here so that the
+/// metadata panel can borrow them.
+struct RailRows<'a> {
+    bases: Vec<BaseModel<'a>>,
+    results: Vec<ResultRow<'a>>,
+    formats: Vec<FormatRow<'a>>,
+    provenance_bases: Vec<BaseModel<'a>>,
+}
+
+impl<'a> RailRows<'a> {
+    fn new(data: &'a CardData) -> Self {
+        let results = data
+            .meta
+            .results
+            .iter()
+            .map(|r| ResultRow {
+                task: &r.task,
+                dataset: &r.dataset,
+                metric: &r.metric,
+                value: &r.value,
+            })
+            .collect();
+        let formats = data
+            .formats
+            .iter()
+            .map(|(format, files)| FormatRow {
+                label: format.label(),
+                files: *files,
+                unsafe_on_load: format.executes_code_on_load(),
+            })
+            .collect();
+        Self {
+            bases: base_rows(&data.base_models),
+            results,
+            formats,
+            provenance_bases: base_rows(&data.provenance_bases),
+        }
+    }
+}
+
+/// Base model rows for links: the text, and the page it links to when there is one.
+pub(crate) fn base_rows(links: &[(String, Option<String>)]) -> Vec<BaseModel<'_>> {
+    links
+        .iter()
+        .map(|(text, href)| BaseModel {
+            text,
+            href: href.as_deref(),
+        })
+        .collect()
+}
+
 /// The page for a loaded revision, or for an empty repository when there is no data.
 fn render_page(
     viewer: Option<&kipu_web::layout::Viewer<'_>>,
@@ -117,40 +170,15 @@ fn render_page(
         let meta = empty_panel();
         return model_card_page(viewer, header, &card, &meta).into_string();
     };
-    let bases: Vec<BaseModel<'_>> = data
-        .base_models
-        .iter()
-        .map(|(text, href)| BaseModel {
-            text,
-            href: href.as_deref(),
-        })
-        .collect();
-    let results: Vec<ResultRow<'_>> = data
-        .meta
-        .results
-        .iter()
-        .map(|r| ResultRow {
-            task: &r.task,
-            dataset: &r.dataset,
-            metric: &r.metric,
-            value: &r.value,
-        })
-        .collect();
-    let formats: Vec<FormatRow<'_>> = data
-        .formats
-        .iter()
-        .map(|(format, files)| FormatRow {
-            label: format.label(),
-            files: *files,
-            unsafe_on_load: format.executes_code_on_load(),
-        })
-        .collect();
+    let rows = RailRows::new(data);
+    let apr: Vec<AprView<'_>> = data.apr.iter().map(apr_view).collect();
+    let provenance = provenance_view(data, &rows.provenance_bases);
     let card = CardView {
         html: &data.html,
         warnings: &data.warnings,
         state: card_state(data.outcome),
     };
-    let meta = meta_panel(data, &bases, &results, &formats);
+    let meta = meta_panel(data, &rows, &apr, &provenance);
     model_card_page(viewer, header, &card, &meta).into_string()
 }
 
@@ -162,11 +190,44 @@ fn card_state(outcome: CardOutcome) -> CardState {
     }
 }
 
+/// The panel view of one `.apr` file. Metadata that could not be read shows as absent.
+fn apr_view(file: &AprFile) -> AprView<'_> {
+    let summary = &file.summary;
+    let meta = summary.metadata.as_ref();
+    AprView {
+        file: &file.path,
+        version: summary.header.version,
+        flags: &summary.header.flags,
+        tensors: summary.header.tensors,
+        name: meta.and_then(|m| m.name.as_deref()),
+        model_type: meta.and_then(|m| m.model_type.as_deref()),
+        architecture: meta.and_then(|m| m.architecture.as_deref()),
+        quantization: meta.and_then(|m| m.quantization.as_deref()),
+        license: meta.and_then(|m| m.license.as_deref()),
+        parameters: meta.and_then(|m| m.parameters),
+        layers: meta.and_then(|m| m.layers),
+        hidden_size: meta.and_then(|m| m.hidden_size),
+        context_length: meta.and_then(|m| m.context_length),
+        vocab_size: meta.and_then(|m| m.vocab_size),
+    }
+}
+
+/// The provenance view of the revision, with the rows of its base models.
+fn provenance_view<'a>(data: &'a CardData, bases: &'a [BaseModel<'a>]) -> ProvenanceView<'a> {
+    ProvenanceView {
+        builder: data.provenance.builder.as_deref(),
+        base_models: bases,
+        datasets: &data.provenance.datasets,
+        training_config: data.provenance.training_config.as_deref(),
+        other: &data.provenance.other,
+    }
+}
+
 fn meta_panel<'a>(
     data: &'a CardData,
-    bases: &'a [BaseModel<'a>],
-    results: &'a [ResultRow<'a>],
-    formats: &'a [FormatRow<'a>],
+    rows: &'a RailRows<'a>,
+    apr: &'a [AprView<'a>],
+    provenance: &'a ProvenanceView<'a>,
 ) -> MetaPanel<'a> {
     let meta = &data.meta;
     MetaPanel {
@@ -179,15 +240,18 @@ fn meta_panel<'a>(
         tags: &meta.tags,
         datasets: &meta.datasets,
         metrics: &meta.metrics,
-        base_models: bases,
-        results,
+        base_models: &rows.bases,
+        results: &rows.results,
         total_size: data.total_size,
         file_count: data.file_count,
         revision_count: data.revision_count,
         last_update: &data.last_update,
-        formats,
+        formats: &rows.formats,
         parameters: data.tensors.as_ref().map(|t| t.parameters),
         dtypes: data.tensors.as_ref().map_or(&[], |t| t.dtypes.as_slice()),
+        signature: data.signature,
+        provenance: Some(provenance),
+        apr,
     }
 }
 
@@ -212,5 +276,8 @@ fn empty_panel() -> MetaPanel<'static> {
         formats: &[],
         parameters: None,
         dtypes: &[],
+        signature: None,
+        provenance: None,
+        apr: &[],
     }
 }

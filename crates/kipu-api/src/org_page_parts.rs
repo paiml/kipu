@@ -145,6 +145,8 @@ pub(crate) fn done_notice(uri: &Uri) -> Option<&'static str> {
         "accepted" => "Invitation accepted.",
         "declined" => "Invitation declined.",
         "left" => "You left the organization.",
+        "key-added" => "Key added.",
+        "key-revoked" => "Key revoked.",
         _ => return None,
     })
 }

@@ -5,7 +5,7 @@
 use axum::extract::Path;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
-use kipu_meta::{Account, AdminChange, MetaError};
+use kipu_meta::{Account, AccountState, AdminChange, MetaError};
 use kipu_web::account::FormNotice;
 use kipu_web::admin::NewUserValues;
 use serde_json::json;
@@ -84,7 +84,7 @@ async fn role_target(
             return Err(store_failure(state, uri, headers, &err));
         }
     };
-    match found {
+    match found.filter(|account| account.state != AccountState::Erased) {
         None => Err(role_refused(
             state,
             principal,

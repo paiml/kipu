@@ -51,6 +51,13 @@ const ERASE_ACCOUNT: &str = "UPDATE accounts SET handle = $1, display_name = $1,
 const REVOKE_KEYS: &str = "UPDATE signing_keys SET name = '', \
      revoked_at = COALESCE(revoked_at, $1) WHERE owner_kind = 'account' AND owner_id = $2";
 const RENAME_IN_JOBS: &str = "UPDATE jobs SET started_by = $1 WHERE started_by = $2";
+// The upload cleanup removes a session, and what was staged for it, once it has expired.
+const END_UPLOADS: &str =
+    "UPDATE upload_sessions SET expires_at = $1 WHERE account_id = $2 AND state = 'open'";
+// Tokens of other people can be limited to the old handle. They must neither keep the name nor
+// apply to whoever takes the handle next. An emptied list would mean no limit at all.
+const RENAME_IN_TOKENS: &str = "UPDATE tokens SET namespaces = \
+     REPLACE(namespaces, '\"' || $2 || '\"', '\"' || $1 || '\"')";
 const DELETE_REDIRECTS: &str = "DELETE FROM redirects WHERE old_namespace = $1";
 /// Statements that remove what belongs to an account. Each takes the account id.
 const ACCOUNT_CHILDREN: [&str; 6] = [
@@ -195,11 +202,13 @@ async fn rename(conn: &mut Conn, account: &Account, pseudonym: &str) -> Result<(
         .bind(&id)
         .execute(&mut *conn)
         .await?;
-    sqlx::query(RENAME_IN_JOBS)
-        .bind(pseudonym)
-        .bind(&account.handle)
-        .execute(&mut *conn)
-        .await?;
+    for statement in [RENAME_IN_JOBS, RENAME_IN_TOKENS] {
+        sqlx::query(statement)
+            .bind(pseudonym)
+            .bind(&account.handle)
+            .execute(&mut *conn)
+            .await?;
+    }
     for statement in [DELETE_REDIRECTS, DELETE_NAMESPACE] {
         sqlx::query(statement)
             .bind(&account.handle)
@@ -225,11 +234,13 @@ async fn erase(conn: &mut Conn, id: EntityId, at: &str) -> Result<EraseOutcome> 
             .execute(&mut *conn)
             .await?;
     }
-    sqlx::query(REVOKE_KEYS)
-        .bind(at)
-        .bind(&text)
-        .execute(&mut *conn)
-        .await?;
+    for statement in [REVOKE_KEYS, END_UPLOADS] {
+        sqlx::query(statement)
+            .bind(at)
+            .bind(&text)
+            .execute(&mut *conn)
+            .await?;
+    }
     let pseudonym = free_pseudonym(conn).await?;
     rename(conn, &account, &pseudonym).await?;
     Ok(EraseOutcome::Erased(pseudonym))

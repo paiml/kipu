@@ -1283,6 +1283,7 @@ dependencies = [
  "kipu-storage",
  "reqwest",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "toml",
@@ -1415,6 +1416,7 @@ dependencies = [
  "kipu-core",
  "maud",
  "pulldown-cmark",
+ "tokio",
 ]
 
 [[package]]

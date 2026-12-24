@@ -4,10 +4,10 @@
 use async_trait::async_trait;
 use kipu_core::signing::{PublicKey, ALGORITHM};
 use kipu_core::{Digest, EntityId, IdKind};
-use sqlx::Row;
+use sqlx::{QueryBuilder, Row};
 
 use super::store::{classify, stored, stored_id};
-use super::{begin_write, write_one, Conn, DbRow, Store};
+use super::{begin_write, write_one, Conn, Db, DbRow, Store};
 use crate::signing::{KeyOwner, NewSignature, SigningKey, SigningStore, StoredSignature};
 use crate::{MetaError, Result};
 
@@ -25,10 +25,12 @@ const PUT_SIGNATURE: &str = "INSERT INTO signatures (repo_id, revision_id, key_i
      VALUES ($1, $2, $3, $4, $5) \
      ON CONFLICT (repo_id, revision_id, key_id) DO UPDATE SET sig = excluded.sig";
 const REVISION_KNOWN: &str = "SELECT COUNT(*) FROM revisions WHERE repo_id = $1 AND id = $2";
-const LIST_SIGNATURES: &str = "SELECT s.key_id, s.sig, k.id, k.owner_kind, k.owner_id, k.name, \
+// Followed by the list of revisions.
+const LIST_SIGNATURES: &str =
+    "SELECT s.revision_id, s.key_id, s.sig, k.id, k.owner_kind, k.owner_id, k.name, \
      k.public_key, k.created_at, k.revoked_at FROM signatures s \
      LEFT JOIN signing_keys k ON k.id = s.key_id \
-     WHERE s.repo_id = $1 AND s.revision_id = $2 ORDER BY s.key_id";
+     WHERE s.repo_id = ";
 
 /// A key from the columns that every key statement selects.
 fn key_from_row(row: &DbRow) -> Result<SigningKey> {
@@ -54,11 +56,12 @@ fn key_from_row(row: &DbRow) -> Result<SigningKey> {
     })
 }
 
-fn signature_from_row(revision: Digest, row: &DbRow) -> Result<StoredSignature> {
+fn signature_from_row(row: &DbRow) -> Result<StoredSignature> {
+    let revision: String = row.try_get("revision_id")?;
     let key_id: String = row.try_get("key_id")?;
     let known: Option<String> = row.try_get("id")?;
     Ok(StoredSignature {
-        revision,
+        revision: stored(&revision, "revision id")?,
         key_id: stored(&key_id, "key id")?,
         sig: row.try_get("sig")?,
         key: known.map(|_| key_from_row(row)).transpose()?,
@@ -168,17 +171,18 @@ impl SigningStore for Store {
         repo_id: EntityId,
         revisions: &[Digest],
     ) -> Result<Vec<StoredSignature>> {
-        let mut found = Vec::new();
-        for revision in revisions {
-            let rows = sqlx::query(LIST_SIGNATURES)
-                .bind(repo_id.to_string())
-                .bind(revision.to_string())
-                .fetch_all(&self.pool)
-                .await?;
-            for row in &rows {
-                found.push(signature_from_row(*revision, row)?);
-            }
+        if revisions.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(found)
+        let mut query = QueryBuilder::<Db>::new(LIST_SIGNATURES);
+        query.push_bind(repo_id.to_string());
+        query.push(" AND s.revision_id IN (");
+        let mut list = query.separated(", ");
+        for revision in revisions {
+            list.push_bind(revision.to_string());
+        }
+        query.push(") ORDER BY s.revision_id, s.key_id");
+        let rows = query.build().fetch_all(&self.pool).await?;
+        rows.iter().map(signature_from_row).collect()
     }
 }

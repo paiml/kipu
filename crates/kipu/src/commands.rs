@@ -2,7 +2,9 @@
 //! Command bodies. Each one loads the configuration and calls into `kipu-api`. The remote
 //! commands build a `kipu-client` connection, make one call and print the result.
 
+use std::fs::File;
 use std::future::Future;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -157,10 +159,26 @@ async fn model_create(
     Ok(())
 }
 
+/// The JSON of a provenance file. The server takes less than this, so nothing longer is read.
+pub(crate) fn read_provenance(path: &Path) -> Result<serde_json::Value> {
+    const LIMIT: u64 = 1024 * 1024;
+    let mut text = String::new();
+    File::open(path)
+        .and_then(|file| file.take(LIMIT).read_to_string(&mut text))
+        .with_context(|| format!("cannot read {}", path.display()))?;
+    serde_json::from_str(&text).with_context(|| format!("{} is not JSON", path.display()))
+}
+
 async fn push(client: &Client, args: PushArgs) -> Result<()> {
     let options = PushOptions {
         branch: args.branch.clone(),
         message: args.message,
+        signing_key: crate::commands_keys::load_signing_key(args.sign_key.as_deref())?,
+        provenance: args
+            .provenance
+            .as_deref()
+            .map(read_provenance)
+            .transpose()?,
         ..PushOptions::default()
     };
     let repo = &args.to;

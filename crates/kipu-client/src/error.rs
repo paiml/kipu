@@ -56,6 +56,20 @@ pub enum ClientError {
     /// A local or repository path is not allowed.
     #[error("invalid path: {0}")]
     InvalidPath(String),
+    /// The signing key is not in use for the model, so nothing was uploaded.
+    #[error(
+        "the signing key {fingerprint} is not registered for this model; add it with kipu key add"
+    )]
+    UnregisteredKey {
+        /// Fingerprint of the key that was given, `SHA256:` and base64.
+        fingerprint: String,
+    },
+    /// The branch takes only signed revisions. The text is the server's sentence about what to do.
+    #[error("{0}")]
+    SignatureRequired(String),
+    /// The provenance is not valid for a manifest, most often because it is larger than 64 KiB.
+    #[error("{0}")]
+    Provenance(String),
 }
 
 impl From<CoreError> for ClientError {

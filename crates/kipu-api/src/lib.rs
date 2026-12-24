@@ -4,6 +4,7 @@
 //! [`serve`] runs the whole server. [`router`] builds the routes for tests and embedding.
 
 pub mod admin;
+mod admin_data_pages;
 mod admin_roles;
 mod admin_storage;
 pub mod auth;
@@ -18,6 +19,7 @@ pub mod http;
 pub mod login;
 pub mod operator;
 pub mod password;
+pub mod policy_settings;
 pub mod problem;
 pub mod routes;
 pub mod s3_settings;
@@ -36,6 +38,7 @@ mod access_api;
 mod access_pages;
 mod api_csrf;
 mod api_json;
+mod apr_files;
 mod audience;
 mod browse;
 mod card_data;
@@ -53,6 +56,8 @@ mod gc;
 mod history;
 mod job_pages;
 mod jobs_api;
+mod key_pages;
+mod keys_api;
 mod lifecycle;
 mod maintenance;
 mod model_index;
@@ -66,11 +71,15 @@ mod org_page_parts;
 mod org_pages;
 mod org_settings_pages;
 mod orgs;
+mod personal_data;
+mod privacy_pages;
 mod protocol;
 mod purge;
 mod refs;
 mod repo_auth;
 mod settings_pages;
+mod signature_api;
+mod signatures;
 mod staging;
 mod stored_bytes;
 mod team_pages;
@@ -83,7 +92,11 @@ mod view_only;
 #[cfg(test)]
 mod access_tests;
 #[cfg(test)]
+mod admin_data_tests;
+#[cfg(test)]
 mod admin_tests;
+#[cfg(test)]
+mod apr_files_tests;
 #[cfg(test)]
 mod auth_tests;
 #[cfg(test)]
@@ -107,6 +120,10 @@ mod job_pages_tests;
 #[cfg(test)]
 mod jobs_tests;
 #[cfg(test)]
+mod key_pages_tests;
+#[cfg(test)]
+mod keys_api_tests;
+#[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
 mod model_index_tests;
@@ -123,7 +140,13 @@ mod org_pages_tests;
 #[cfg(test)]
 mod orgs_tests;
 #[cfg(test)]
+mod policy_tests;
+#[cfg(test)]
 mod postgres_tests;
+#[cfg(test)]
+mod privacy_attack_tests;
+#[cfg(test)]
+mod privacy_tests;
 #[cfg(test)]
 mod purge_tests;
 #[cfg(test)]
@@ -137,6 +160,8 @@ mod settings_pages_tests;
 #[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
+mod signatures_tests;
+#[cfg(test)]
 mod storage_tests;
 #[cfg(test)]
 mod teams_tests;
@@ -144,6 +169,8 @@ mod teams_tests;
 mod tests;
 #[cfg(test)]
 mod transfer_tests;
+#[cfg(test)]
+mod trust_attack_tests;
 #[cfg(test)]
 mod view_only_tests;
 #[cfg(test)]

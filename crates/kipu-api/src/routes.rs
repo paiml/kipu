@@ -2,13 +2,16 @@
 //! Route table: the home page, the health check, static files, the unlock and setup flow, sign-in
 //! and sign-out, and the fallback for unknown paths.
 
-use axum::extract::{Form, Path, State};
+use std::sync::Arc;
+
+use axum::extract::{Form, Path, Request, State};
 use axum::http::{header, HeaderMap, StatusCode, Uri};
-use axum::middleware::{from_fn, from_fn_with_state};
+use axum::middleware::{from_fn, from_fn_with_state, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use kipu_meta::MetaError;
+use kipu_web::notices::with_notices;
 use kipu_web::{assets, design, pages};
 use serde_json::{json, Value};
 
@@ -35,8 +38,10 @@ const WRONG_TOKEN: &str = "That token is not valid. Copy it again from the serve
 const HANDLE_TAKEN: &str = "That handle is already taken.";
 const SETUP_FAILED: &str = "Setup could not be completed. Check the server log and try again.";
 
-/// The complete router. Layers run outermost first: security headers, then the setup gate, then
-/// authentication, so authentication never runs while the instance is locked.
+/// The complete router. Layers run outermost first: the notices scope, security headers, then the
+/// setup gate, then authentication, so authentication never runs while the instance is locked.
+/// The notices scope is outside every layer, so that the footer also shows on the locked page and
+/// on the not-found answer.
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/", get(crate::explore::home))
@@ -49,6 +54,7 @@ pub fn router(state: AppState) -> Router {
         .route("/login", get(login::login_form).post(login::login_submit))
         .route("/logout", post(login::logout))
         .merge(settings::routes())
+        .merge(crate::privacy_pages::routes())
         .merge(tokens::routes())
         .merge(admin::routes())
         .merge(crate::models::routes())
@@ -59,6 +65,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::upload_pages::routes())
         .merge(crate::settings_pages::routes())
         .merge(crate::refs::routes())
+        .merge(crate::signature_api::routes())
         .merge(crate::lifecycle::routes())
         .merge(crate::purge::routes())
         .merge(crate::orgs::routes())
@@ -70,6 +77,8 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::access_pages::routes())
         .merge(crate::jobs_api::routes())
         .merge(crate::job_pages::routes())
+        .merge(crate::keys_api::routes())
+        .merge(crate::key_pages::routes())
         .merge(crate::card_preview::routes())
         .merge(crate::card_edit_pages::routes())
         .fallback(fallback)
@@ -84,7 +93,15 @@ pub fn router(state: AppState) -> Router {
         ))
         .layer(from_fn_with_state(state.clone(), setup_gate))
         .layer(from_fn(security_headers))
+        .layer(from_fn_with_state(state.clone(), notices_scope))
         .with_state(state)
+}
+
+/// Run the rest of the request inside the notices scope, so that every page rendered for it,
+/// error pages included, shows the links that the operator configured.
+async fn notices_scope(State(state): State<AppState>, request: Request, next: Next) -> Response {
+    let notices = Arc::new(state.config.notices.clone());
+    with_notices(notices, next.run(request)).await
 }
 
 /// Liveness: the version and a fixed status, and no other detail.

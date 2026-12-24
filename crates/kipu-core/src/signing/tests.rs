@@ -22,7 +22,8 @@ fn pem(label: &str, bytes: &[u8]) -> String {
 
 #[test]
 fn a_seed_gives_the_public_key_of_the_rfc() {
-    let expected = PublicKey::parse(PUBLIC).expect("a hexadecimal key");
+    let raw = hex::decode(PUBLIC).expect("hex");
+    let expected = PublicKey::parse(&pem("PUBLIC KEY", &raw)).expect("a public key");
     assert_eq!(secret().public(), expected);
 }
 
@@ -32,9 +33,8 @@ fn every_form_of_a_public_key_is_the_same_key() {
     let raw = hex::decode(PUBLIC).expect("hex");
     let der = [SPKI_PREFIX.as_slice(), &raw].concat();
     let forms = [
-        PUBLIC.to_owned(),
-        format!("  {PUBLIC}\n"),
         key.to_base64(),
+        format!("  {}\n", key.to_base64()),
         pem("PUBLIC KEY", &der),
         pem("PACHA ED25519 VERIFYING KEY", &raw),
     ];
@@ -71,11 +71,31 @@ fn a_private_key_is_not_taken_for_a_public_one_and_the_other_way_round() {
 }
 
 #[test]
+fn bare_bytes_are_not_taken_for_a_public_key() {
+    let raw = hex::decode(PUBLIC).expect("hex");
+    for text in [PUBLIC.to_owned(), STANDARD.encode(raw), SEED.to_owned()] {
+        let refused = PublicKey::parse(&text).expect_err("bare bytes");
+        assert!(refused.to_string().contains("could be a private key"));
+    }
+}
+
+#[test]
+fn every_signature_state_is_read_back_from_its_name() {
+    for name in ["verified", "revoked_key", "unknown_key", "invalid"] {
+        assert_eq!(
+            SignatureState::parse(name).map(SignatureState::as_str),
+            Some(name)
+        );
+    }
+    assert_eq!(SignatureState::parse("Verified"), None);
+}
+
+#[test]
 fn text_that_is_no_key_is_refused() {
     let long = "a".repeat(MAX_KEY_TEXT + 1);
     let short = &PUBLIC[..62];
     let encrypted = pem("ENCRYPTED PRIVATE KEY", &[7; 48]);
-    let weak = hex::encode([0u8; 32]);
+    let weak = pem("PUBLIC KEY", &[0; 32]);
     for text in [
         "",
         "hello",

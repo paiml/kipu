@@ -14,7 +14,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../fuzz"
 export RUSTC_BOOTSTRAP=1
 seconds="${FUZZ_SECONDS:-30}"
-targets=(fuzz_manifest_decode fuzz_manifest_structured fuzz_paths_and_names fuzz_ids_and_digests fuzz_http_input fuzz_wire_bodies fuzz_card)
+targets=(fuzz_manifest_decode fuzz_manifest_structured fuzz_paths_and_names fuzz_ids_and_digests fuzz_http_input fuzz_wire_bodies fuzz_card fuzz_apr)
 
 cargo fuzz build >/dev/null
 

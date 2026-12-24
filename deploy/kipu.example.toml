@@ -4,8 +4,8 @@
 # Install as /etc/kipu/kipu.toml. The systemd unit (deploy/kipu.service) reads it
 # from there; the container image expects it mounted at the same path (Dockerfile).
 #
-# Status: `kipu serve` reads data_dir, [server], [database], [limits], [gc] and [storage.<name>]
-# with kind = "local" or "s3". [bootstrap]
+# Status: `kipu serve` reads data_dir, [server], [database], [limits], [gc], [retention],
+# [notices] and [storage.<name>] with kind = "local" or "s3". [bootstrap]
 # is read at startup and does what `kipu admin bootstrap` does.
 
 # Runtime state directory. The first-run unlock token is written to
@@ -41,6 +41,25 @@ view_only_text_bytes = 262144
 soft_delete_days = 30
 # Refuse to accept bytes again after an administrator purged them.
 refuse_purged_reupload = true
+
+# How long personal data is kept. What is past its time is deleted every hour.
+[retention]
+# Days a web sign-in lasts. When it runs out, the session, its address and its browser name
+# are deleted, and the browser is signed out. Whole days from 1 to 365. Default 7.
+session_days = 7
+# Days audit events are kept. 0 keeps them for good. Otherwise whole days from 1 to 36500.
+# When events are removed, an audit.expire event records how many. Default 0.
+audit_days = 0
+
+# Links shown in the footer of every page and under the sign-in card. Each is optional.
+# Leave a line out to show no link. Every address must start with http:// or https://
+# and have a host name; a value with spaces or control characters is refused.
+[notices]
+# privacy_url = "https://kipu.example.internal/privacy"
+# terms_url = "https://kipu.example.internal/terms"
+# Where "Report content" goes: an email address such as abuse@example.internal,
+# or an http:// or https:// address.
+# abuse_contact = "abuse@example.internal"
 
 # Garbage collection. A run once a day looks for files and revisions that nothing uses any more.
 [gc]

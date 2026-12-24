@@ -18,6 +18,14 @@ const COOKIE_PREFIX: &str = "kipu_csrf=";
 /// Random bytes in a page's CSRF value.
 const PAGE_TOKEN_BYTES: usize = 32;
 
+/// Operating-system randomness.
+#[must_use]
+pub fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut buffer = [0u8; N];
+    OsRng.fill_bytes(&mut buffer);
+    buffer
+}
+
 /// `bytes` of operating-system randomness, hex-encoded (twice as many characters).
 #[must_use]
 pub fn random_token(bytes: usize) -> String {
