@@ -5,7 +5,7 @@
 #![no_main]
 
 use kipu_core::manifest::{Entry, Manifest, Mode};
-use kipu_core::{Algorithm, Digest, EntityId};
+use kipu_core::{Algorithm, CoreError, Digest, EntityId};
 use libfuzzer_sys::arbitrary::{Result, Unstructured};
 use libfuzzer_sys::fuzz_target;
 use serde_json::{Map, Value};
@@ -13,6 +13,21 @@ use serde_json::{Map, Value};
 const AUTHOR: &str = "acct_0194f3c2-7a1b-7c3e-9d41-2b8e6f0a5c11";
 const MAX_ENTRIES: usize = 8;
 const MAX_DEPTH: u8 = 3;
+/// The key that the reader takes for a marker when it is the first one of an object.
+const RAW_MARKER: &str = "$serde_json::private::RawValue";
+
+/// Whether an object of `value` starts with the marker: such a manifest cannot be read back. It is
+/// the only refusal expected here, since `MAX_DEPTH` stays far below the reader's limit.
+fn starts_with_marker(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(starts_with_marker),
+        Value::Object(map) => {
+            map.keys().min().is_some_and(|key| key == RAW_MARKER)
+                || map.values().any(starts_with_marker)
+        }
+        _ => false,
+    }
+}
 
 fn digest(u: &mut Unstructured<'_>, algorithm: Algorithm) -> Result<Digest> {
     Ok(Digest::new(algorithm, u.arbitrary()?))
@@ -88,7 +103,15 @@ fuzz_target!(|data: &[u8]| {
     let Ok(manifest) = manifest(&mut u) else {
         return;
     };
-    if let Ok(bytes) = manifest.to_canonical_bytes() {
+    let written = manifest.to_canonical_bytes();
+    // A refusal by the field rules is fine. A writer whose bytes the reader refuses is not.
+    if let Err(err @ CoreError::ManifestNotReadBack(_)) = &written {
+        assert!(
+            manifest.provenance.as_ref().is_some_and(starts_with_marker),
+            "own output is refused: {err}\nmanifest: {manifest:?}"
+        );
+    }
+    if let Ok(bytes) = written {
         let decoded = Manifest::from_canonical_bytes(&bytes).unwrap_or_else(|err| {
             panic!(
                 "own output is refused: {err}\nmanifest: {manifest:?}\nbytes: {}",

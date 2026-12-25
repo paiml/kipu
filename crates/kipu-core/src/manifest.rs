@@ -131,7 +131,8 @@ impl Manifest {
     /// Bytes that the reader would not take back are refused, such as provenance nested too deep.
     pub fn to_canonical_bytes(&self) -> Result<Vec<u8>> {
         let bytes = self.encode()?;
-        Self::from_canonical_bytes(&bytes)?;
+        Self::from_canonical_bytes(&bytes)
+            .map_err(|err| CoreError::ManifestNotReadBack(err.to_string()))?;
         Ok(bytes)
     }
 
@@ -168,7 +169,8 @@ impl Manifest {
     /// New manifests come in here, so reserved provenance keys are refused here and not by the
     /// reader: a stored manifest that has one still loads.
     pub fn from_value(value: Value) -> Result<Self> {
-        if value.get("provenance").is_some_and(holds_reserved_key) {
+        // The whole value, because the derived reader also takes a manifest spelled as an array.
+        if holds_reserved_key(&value) {
             return Err(refuse(format!(
                 "provenance must not hold a key that starts with {RESERVED_KEY_PREFIX}"
             )));

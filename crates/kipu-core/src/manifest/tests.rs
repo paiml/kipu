@@ -441,6 +441,16 @@ fn a_new_manifest_with_a_reserved_key_is_refused() {
     }
 }
 
+/// The derived reader also takes a manifest spelled as an array, in the order of the fields.
+#[test]
+fn a_new_manifest_spelled_as_an_array_is_checked_too() {
+    let spelled = |provenance: Value| json!([1, AUTHOR, TS, [], "m", [], provenance]);
+    assert!(Manifest::from_value(spelled(json!({"a": 1}))).is_ok());
+    let marked = spelled(json!({"$serde_json::private::foo": 1}));
+    let why = reason(Manifest::from_value(marked));
+    assert!(why.contains("provenance"), "{why}");
+}
+
 /// The reader stops at 128 levels, and the manifest itself is one of them.
 #[test]
 fn provenance_too_deep_to_read_back_is_refused_on_writing() {
