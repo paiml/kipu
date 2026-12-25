@@ -418,6 +418,40 @@ fn null_provenance_is_refused_when_encoding_and_dropped_by_from_value() {
     assert_eq!(Manifest::from_value(value).unwrap().provenance, None);
 }
 
+/// Stored manifests with a reserved key that the reader takes stay loadable, with the same bytes.
+#[test]
+fn a_stored_manifest_with_a_reserved_key_still_loads() {
+    let text = with_provenance_text(r#"{"$serde_json::private::foo":1}"#);
+    let loaded = parse(&text).unwrap();
+    assert_eq!(loaded.to_canonical_bytes().unwrap(), text.as_bytes());
+}
+
+/// Found by `fuzz_manifest_structured`: a key that `serde_json` reads as a marker was written and
+/// then not read back. A new manifest may not use any key with that prefix.
+#[test]
+fn a_new_manifest_with_a_reserved_key_is_refused() {
+    let mut value: Value = serde_json::from_str(&with_provenance_text("{}")).unwrap();
+    for key in [
+        "$serde_json::private::RawValue",
+        "$serde_json::private::foo",
+    ] {
+        value["provenance"] = json!({"a": [{ key: "{}" }]});
+        let why = reason(Manifest::from_value(value.clone()));
+        assert!(why.contains("provenance"), "{why}");
+    }
+}
+
+/// The reader stops at 128 levels, and the manifest itself is one of them.
+#[test]
+fn provenance_too_deep_to_read_back_is_refused_on_writing() {
+    let nested = |levels: usize| (0..levels).fold(json!(1), |inner, _| Value::Array(vec![inner]));
+    let mut m = manifest(vec![]);
+    m.provenance = Some(nested(126));
+    assert!(m.to_canonical_bytes().is_ok());
+    m.provenance = Some(nested(127));
+    assert!(m.to_canonical_bytes().is_err());
+}
+
 #[test]
 fn signature_is_ed25519_over_a_key_id() {
     let good =
