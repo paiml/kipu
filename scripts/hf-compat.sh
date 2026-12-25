@@ -30,7 +30,7 @@ cleanup() {
         echo "hf-compat: last lines of the server log:" >&2
         tail -n 40 "$work/server.log" >&2 || true
     fi
-    rm -rf "$work"
+    rm -rf "${work:?}"
 }
 trap cleanup EXIT INT TERM
 

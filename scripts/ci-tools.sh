@@ -62,7 +62,7 @@ ensure() {
         local staging="$root.$$"
         cargo install --locked --root "$staging" --version "$version" "$crate"
         # Two jobs on one runner may install the same version at once: the first to finish wins.
-        mv -T "$staging" "$root" 2>/dev/null || rm -rf "$staging"
+        mv -T "$staging" "$root" 2>/dev/null || rm -rf "${staging:?}"
     fi
     echo "$root/bin" >> "${GITHUB_PATH:-/dev/null}"
     echo "$cmd $version: $root/bin/$cmd"
@@ -90,13 +90,13 @@ fetch() {
         found="$(find "$staging.x" -type f -name "$cmd" | head -n 1)"
         if [ -z "$found" ]; then
             echo "::error::no file named $cmd in $url" >&2
-            rm -rf "$archive" "$staging" "$staging.x"
+            rm -rf "${archive:?}" "${staging:?}" "${staging:?}.x"
             return 1
         fi
         install -m 0755 "$found" "$staging/bin/$cmd"
         # Two jobs on one runner may fetch the same version at once: the first to finish wins.
         mv -T "$staging" "$root" 2>/dev/null || true
-        rm -rf "$archive" "$staging" "$staging.x"
+        rm -rf "${archive:?}" "${staging:?}" "${staging:?}.x"
     fi
     echo "$root/bin" >> "${GITHUB_PATH:-/dev/null}"
     echo "$cmd $version: $root/bin/$cmd"

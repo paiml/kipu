@@ -16,3 +16,14 @@ paths = [
     "**/target/**",
     "tmp/**",
 ]
+
+# The tables below are read by `pmat comply check`.
+
+[tdg]
+# Lowest grade of a single function. `make enforce` holds whole files at A.
+min_grade = "B"
+
+[dependency_health]
+# 271 crates are measured. SQLite, PostgreSQL, HTTP, TLS and Markdown account for most of them. The
+# limit is for noticing growth: lower it when crates go, do not raise it lightly.
+max_transitive = 280
