@@ -13,6 +13,7 @@ mod error;
 mod hashing;
 mod http;
 mod jobs;
+mod keys;
 mod lifecycle;
 mod orgs;
 mod place;
@@ -35,11 +36,15 @@ mod http_tests;
 #[cfg(test)]
 mod jobs_tests;
 #[cfg(test)]
+mod keys_tests;
+#[cfg(test)]
 mod lifecycle_tests;
 #[cfg(test)]
 mod mock_fixtures;
 #[cfg(test)]
 mod mock_jobs;
+#[cfg(test)]
+mod mock_keys;
 #[cfg(test)]
 mod mock_lifecycle;
 #[cfg(test)]
@@ -71,6 +76,7 @@ use kipu_core::wire::{
     CommitsResponse, ModelList, ModelSummary, RefsResponse, TreeResponse, WhoAmI,
 };
 
+pub use api::ModelSearch;
 pub use config::{default_cache_dir, ClientConfig};
 pub use error::ClientError;
 pub use kipu_core::Digest;
@@ -144,6 +150,17 @@ impl Client {
         limit: u32,
     ) -> Result<ModelList, ClientError> {
         api::list_models(&self.http, cursor, limit).await
+    }
+
+    /// One page of repositories matching `search`, starting after `cursor` when given. `limit`
+    /// is the most rows the page asks for; the server may send fewer.
+    pub async fn search_models(
+        &self,
+        search: &ModelSearch,
+        cursor: Option<&str>,
+        limit: u32,
+    ) -> Result<ModelList, ClientError> {
+        api::search_models(&self.http, search, cursor, limit).await
     }
 
     /// One repository.

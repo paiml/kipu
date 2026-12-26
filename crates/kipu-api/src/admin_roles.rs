@@ -5,7 +5,7 @@
 use axum::extract::Path;
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::Response;
-use kipu_meta::{Account, AdminChange, MetaError};
+use kipu_meta::{Account, AccountState, AdminChange, MetaError};
 use kipu_web::account::FormNotice;
 use kipu_web::admin::NewUserValues;
 use serde_json::json;
@@ -17,8 +17,8 @@ use crate::settings::{store_failure, BrowserPost};
 use crate::state::AppState;
 
 const OWN_ROLE: &str = "You cannot change your own role. Ask another administrator.";
-const LAST_ADMIN: &str = "An instance needs at least one administrator.";
-const NO_SUCH_USER: &str = "There is no such user.";
+pub(crate) const LAST_ADMIN: &str = "An instance needs at least one administrator.";
+pub(crate) const NO_SUCH_USER: &str = "There is no such user.";
 
 /// `POST /admin/users/{handle}/admin`: grant (`admin=1`) or take away (`admin=0`) the
 /// administrator role. Nobody changes their own role, and the last administrator keeps it.
@@ -37,7 +37,7 @@ pub(crate) async fn change_role(Path(handle): Path<String>, post: BrowserPost) -
         headers,
         ..
     } = post;
-    let target = match role_target(&state, &principal, (&uri, &headers), &handle).await {
+    let target = match role_target(&state, &principal, (&uri, &headers), &handle, OWN_ROLE).await {
         Ok(target) => target,
         Err(response) => return response,
     };
@@ -70,12 +70,14 @@ fn role_refusal(change: AdminChange) -> Option<(StatusCode, &'static str)> {
     }
 }
 
-/// The account a role change is about, or the page that says why it cannot be.
-async fn role_target(
+/// The account a change is about, or the page that says why it cannot be. `own` is what somebody
+/// is told who names their own account.
+pub(crate) async fn role_target(
     state: &AppState,
     principal: &Principal,
     (uri, headers): (&Uri, &HeaderMap),
     handle: &str,
+    own: &'static str,
 ) -> Result<Account, Response> {
     let found = match state.meta.get_account_by_handle(handle).await {
         Ok(found) => found,
@@ -84,7 +86,7 @@ async fn role_target(
             return Err(store_failure(state, uri, headers, &err));
         }
     };
-    match found {
+    match found.filter(|account| account.state != AccountState::Erased) {
         None => Err(role_refused(
             state,
             principal,
@@ -94,7 +96,7 @@ async fn role_target(
         )
         .await),
         Some(target) if target.id == principal.account.id => {
-            Err(role_refused(state, principal, headers, StatusCode::FORBIDDEN, OWN_ROLE).await)
+            Err(role_refused(state, principal, headers, StatusCode::FORBIDDEN, own).await)
         }
         Some(target) => Ok(target),
     }
@@ -133,7 +135,7 @@ async fn bad_role_value(post: &BrowserPost) -> Response {
 }
 
 /// The users page with a refusal that names no form field.
-async fn role_refused(
+pub(crate) async fn role_refused(
     state: &AppState,
     principal: &Principal,
     headers: &HeaderMap,

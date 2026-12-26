@@ -12,8 +12,6 @@ use crate::csrf;
 
 /// Name of the session cookie.
 pub const COOKIE_NAME: &str = "kipu_session";
-/// Lifetime of a web session in seconds: seven days.
-pub const SESSION_TTL_SECONDS: i64 = 7 * 24 * 3600;
 /// Random bytes in each session value.
 const SESSION_BYTES: usize = 32;
 const COOKIE_PREFIX: &str = "kipu_session=";
@@ -43,11 +41,13 @@ pub fn secure_for(base_url: &str) -> bool {
     base_url.starts_with("https://")
 }
 
-/// Set-Cookie value that stores `value` for [`SESSION_TTL_SECONDS`].
+/// Set-Cookie value that stores `value` for `days` days, the session lifetime from
+/// `[retention] session_days`.
 #[must_use]
-pub fn set_cookie(value: &str, secure: bool) -> String {
+pub fn set_cookie(value: &str, secure: bool, days: i64) -> String {
+    let max_age = days.saturating_mul(SECONDS_PER_DAY);
     format!(
-        "{COOKIE_NAME}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={SESSION_TTL_SECONDS}{}",
+        "{COOKIE_NAME}={value}; HttpOnly; SameSite=Lax; Path=/; Max-Age={max_age}{}",
         secure_suffix(secure)
     )
 }
@@ -61,7 +61,8 @@ pub fn clear_cookie(secure: bool) -> String {
     )
 }
 
-fn secure_suffix(secure: bool) -> &'static str {
+/// The `Secure` attribute of a Set-Cookie value, or nothing on an address without TLS.
+pub(crate) fn secure_suffix(secure: bool) -> &'static str {
     if secure {
         "; Secure"
     } else {
@@ -75,14 +76,14 @@ pub fn from_headers(headers: &HeaderMap) -> Option<String> {
     crate::http::cookie_value(headers, COOKIE_PREFIX)
 }
 
-/// The moment a session created now expires, as `YYYY-MM-DDTHH:MM:SSZ`.
+/// The moment a session created now expires after `days` days, as `YYYY-MM-DDTHH:MM:SSZ`.
 ///
 /// The clock always yields a canonical timestamp, so the fallback is not expected to run. If it
 /// did, the session would expire at once, which fails closed.
 #[must_use]
-pub fn expires_at_from_now() -> String {
+pub fn expires_at_from_now(days: i64) -> String {
     let now = timestamp::now_rfc3339();
-    plus_seconds(&now, SESSION_TTL_SECONDS).unwrap_or(now)
+    plus_seconds(&now, days.saturating_mul(SECONDS_PER_DAY)).unwrap_or(now)
 }
 
 /// `now_rfc3339` moved by `seconds` (negative moves it back), in the same canonical form.
@@ -240,7 +241,7 @@ mod tests {
     #[test]
     fn seven_days_from_a_known_moment() {
         assert_eq!(
-            plus_seconds("2026-12-16T10:00:00Z", SESSION_TTL_SECONDS).as_deref(),
+            plus_seconds("2026-12-16T10:00:00Z", 7 * SECONDS_PER_DAY).as_deref(),
             Some("2026-12-23T10:00:00Z")
         );
     }
@@ -256,7 +257,7 @@ mod tests {
 
     #[test]
     fn expiry_from_now_is_canonical_and_in_the_future() {
-        let expires = expires_at_from_now();
+        let expires = expires_at_from_now(7);
         assert!(timestamp::is_canonical(&expires), "{expires}");
         assert!(expires.as_str() > timestamp::now_rfc3339().as_str());
     }
@@ -281,7 +282,7 @@ mod tests {
 
     #[test]
     fn set_cookie_is_http_only_lax_and_path_wide_with_max_age() {
-        let cookie = set_cookie("v", false);
+        let cookie = set_cookie("v", false, 7);
         assert!(cookie.starts_with("kipu_session=v;"));
         assert!(cookie.contains("HttpOnly"));
         assert!(cookie.contains("SameSite=Lax"));
@@ -292,7 +293,7 @@ mod tests {
 
     #[test]
     fn secure_flag_follows_the_flag_and_the_https_scheme() {
-        assert!(set_cookie("v", true).ends_with("; Secure"));
+        assert!(set_cookie("v", true, 7).ends_with("; Secure"));
         assert!(clear_cookie(true).ends_with("; Secure"));
         assert!(secure_for("https://kipu.example.org"));
         assert!(!secure_for("http://127.0.0.1:8080"));

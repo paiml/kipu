@@ -27,7 +27,7 @@ use crate::problem::ProblemKind;
 use crate::repo_auth::{api_problem, Refusal};
 use crate::settings::audit;
 use crate::state::AppState;
-use crate::validate::{FieldError, OrgCreation};
+use crate::validate::{is_pseudonym_handle, FieldError, OrgCreation, PSEUDONYM_MESSAGE};
 
 /// Scope for every read of an organization.
 pub(crate) const READ_SCOPE: &str = "orgs:read";
@@ -248,6 +248,7 @@ pub(crate) fn org_info(caller: &OrgCaller) -> OrgInfo {
         description: shown(profile.description_visibility, &profile.description),
         website: shown(profile.website_visibility, &profile.website),
         role: caller.membership.map(|role| role.as_str().to_owned()),
+        require_signatures: profile.require_signatures,
         created_at: caller.org.created_at.clone(),
     }
 }
@@ -292,6 +293,9 @@ pub(crate) async fn create_org(
         .ok_or_else(|| Refusal::new(ProblemKind::Unauthenticated, UNAUTHENTICATED_DETAIL))?;
     let handle = normalize_namespace(request.handle.trim())
         .map_err(|_| FieldError::new("handle", HANDLE_MESSAGE))?;
+    if is_pseudonym_handle(&handle) {
+        return Err(FieldError::new("handle", PSEUDONYM_MESSAGE).into());
+    }
     token_allows(principal, ADMIN_SCOPE, &handle)?;
     if !may_create_org(state, principal).await {
         return Err(Refusal::new(ProblemKind::Forbidden, CREATE_DETAIL).into());

@@ -3,24 +3,19 @@
 //! repository. Each page is a pure function over plain view structs, so this crate never reads
 //! repository data itself.
 
+use kipu_core::signing::SignatureState;
 use kipu_core::{urls, Visibility};
 use maud::{html, Markup};
 
 use crate::components::{
     banner, blank_slate, box_panel, command_snippet, hidden_input, page_title, select_field,
-    submit_button, text_field, BannerKind, ButtonVariant, Field, SelectField,
+    submit_button, text_field, BannerKind, ButtonVariant, Field, SelectField, VISIBILITY_CHOICES,
 };
 use crate::dates::time_text;
 use crate::icons;
 use crate::layout::{page_for, Viewer};
 use crate::model_chrome::{model_header, Section};
-
-/// Visibility choices of the new-model form, as `(keyword, label)` pairs.
-const CREATE_CHOICES: [(&str, &str); 3] = [
-    ("public", "Public"),
-    ("internal", "Internal"),
-    ("private", "Private"),
-];
+use crate::trust::{revision_trust, signature_badge, RevisionTrust};
 
 /// Byte size of each unit `human_size` can print, smallest first, with its label.
 const SIZE_UNITS: [(u64, &str); 6] = [
@@ -50,7 +45,7 @@ pub struct NewModelForm<'a> {
     pub owner: &'a str,
     /// Model name to put back in the field.
     pub name: &'a str,
-    /// Selected visibility keyword: `public`, `internal` or `private`.
+    /// Selected visibility keyword, one of [`VISIBILITY_CHOICES`].
     pub visibility: &'a str,
     /// Storage backends the viewer may choose from. The storage select appears only when there
     /// is more than one.
@@ -137,6 +132,8 @@ pub struct CommitRow<'a> {
     pub at: &'a str,
     /// Address of the revision page.
     pub href: &'a str,
+    /// Summary of the signatures of the revision; `None` when it is unsigned.
+    pub signature: Option<SignatureState>,
 }
 
 /// New-model page: the read-only namespace, the name and visibility fields, and a submit
@@ -252,7 +249,7 @@ fn visibility_field(form: &NewModelForm<'_>) -> Markup {
         id: "visibility",
         label: "Visibility",
         name: "visibility",
-        options: &CREATE_CHOICES,
+        options: &VISIBILITY_CHOICES,
         selected: Some(form.visibility),
         hint: None,
         error: None,
@@ -467,18 +464,20 @@ fn commit_row(commit: &CommitRow<'_>) -> Markup {
             p class="model-summary" {
                 (commit.author) " · " (time_text(commit.at))
             }
+            p { (signature_badge(commit.signature)) }
         }
     }
 }
 
-/// Revision page: the commit message as the title, the author, time and full id, and the files
-/// of that revision.
+/// Revision page: the commit message as the title, the author, time and full id, the signatures
+/// and provenance, and the files of that revision.
 #[must_use]
 pub fn revision_page(
     viewer: Option<&Viewer<'_>>,
     header: &ModelHeader<'_>,
     commit: &CommitRow<'_>,
     files: &[FileRow<'_>],
+    trust: &RevisionTrust<'_>,
 ) -> Markup {
     page_for(
         viewer,
@@ -486,6 +485,7 @@ pub fn revision_page(
         html! {
             (model_header(header, summary_line(commit.message), Section::History))
             (revision_meta(commit))
+            (revision_trust(trust))
             (files_box(header, files))
         },
     )
@@ -501,6 +501,8 @@ fn revision_meta(commit: &CommitRow<'_>) -> Markup {
             dd { (time_text(commit.at)) }
             dt { "Revision" }
             dd { code { (commit.revision) } }
+            dt { "Signature" }
+            dd { (signature_badge(commit.signature)) }
         }
     }
 }
@@ -539,7 +541,7 @@ fn summary_line(message: &str) -> &str {
 }
 
 /// The text, or a dash when it is empty and therefore unknown.
-fn dash_if_empty(text: &str) -> &str {
+pub(crate) fn dash_if_empty(text: &str) -> &str {
     if text.is_empty() {
         "-"
     } else {

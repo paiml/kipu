@@ -470,3 +470,29 @@ async fn a_repository_on_a_backend_the_configuration_lacks_answers_500_at_comple
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{problem}");
     assert!(!located_on(&fx, "gone").await);
 }
+
+#[tokio::test]
+async fn a_server_refuses_to_start_when_a_used_backend_has_no_files() {
+    let (fx, token, archive) = two_backends().await;
+    let created = create_on(&fx, &token, "m", "private", ARCHIVE).await;
+    assert_eq!(created, StatusCode::CREATED);
+    assert_eq!(upload(&fx, &token, "m", DATA).await, StatusCode::CREATED);
+    let config = (*fx.state.config).clone();
+    AppState::open(config.clone())
+        .await
+        .expect("the files are there");
+
+    let mounted = archive.path().join("blobs");
+    let away = archive.path().join("away");
+    fs::rename(&mounted, &away).unwrap();
+    let refused = AppState::open(config.clone()).await.unwrap_err();
+    let text = refused.to_string();
+    assert!(
+        text.contains("lists 1 files in storage \"archive\"") && text.contains("mounted"),
+        "{text}"
+    );
+    assert!(!mounted.exists(), "a refused start creates nothing");
+
+    fs::rename(&away, &mounted).unwrap();
+    AppState::open(config).await.expect("the files are back");
+}

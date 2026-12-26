@@ -45,7 +45,7 @@ config_dir="$(mktemp -d)"
 cleanup() {
     # Remove only the container this run created, then its throwaway credentials.
     "$runtime" rm -f "$container" >/dev/null 2>&1 || true
-    rm -rf "$config_dir"
+    rm -rf "${config_dir:?}"
 }
 trap cleanup EXIT INT TERM
 

@@ -59,14 +59,46 @@ pub(crate) async fn create_model(
     http.json(http.post("/api/v1/models").json(&body)).await
 }
 
+/// Filters and order of a listing of repositories. A field left `None` is not sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ModelSearch {
+    /// Text to find in `namespace/name`, tags and cards.
+    pub text: Option<String>,
+    /// Task or tag that the model carries.
+    pub category: Option<String>,
+    /// Library that the model is written for.
+    pub library: Option<String>,
+    /// License identifier of the model.
+    pub license: Option<String>,
+    /// Namespace (owner) of the model.
+    pub namespace: Option<String>,
+    /// Order: `name` (the server default), `updated` or `size`.
+    pub sort: Option<String>,
+}
+
 pub(crate) async fn list_models(
     http: &Http,
+    cursor: Option<&str>,
+    limit: u32,
+) -> Result<ModelList> {
+    search_models(http, &ModelSearch::default(), cursor, limit).await
+}
+
+pub(crate) async fn search_models(
+    http: &Http,
+    search: &ModelSearch,
     cursor: Option<&str>,
     limit: u32,
 ) -> Result<ModelList> {
     let path = format!(
         "/api/v1/models{}",
         query(&[
+            ("q", search.text.clone()),
+            ("category", search.category.clone()),
+            ("library", search.library.clone()),
+            ("license", search.license.clone()),
+            ("namespace", search.namespace.clone()),
+            ("sort", search.sort.clone()),
             ("limit", Some(limit.to_string())),
             ("cursor", cursor.map(str::to_owned)),
         ])

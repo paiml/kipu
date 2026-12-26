@@ -12,10 +12,10 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Extension, Json, Router};
 use kipu_core::access::Action;
-use kipu_core::manifest::{Manifest, Mode};
+use kipu_core::manifest::{Manifest, Mode, Signature};
 use kipu_core::wire::{CommitBody, CommitResult};
 use kipu_core::{names, Digest};
-use kipu_meta::{CommitRequest, EntryRow, MetaError, Repo};
+use kipu_meta::{CommitRequest, EntryRow, MetaError, NewSignature, Repo};
 use serde_json::Value;
 
 use crate::api_json::ApiJson;
@@ -24,6 +24,7 @@ use crate::models::api_principal;
 use crate::problem::ProblemKind;
 use crate::repo_auth::{api_problem, authorize, Refusal};
 use crate::settings::audit;
+use crate::signatures;
 use crate::state::AppState;
 
 /// The routes of this module.
@@ -46,7 +47,7 @@ impl Reject {
         }
     }
 
-    fn into_api(self, state: &AppState) -> Response {
+    pub(crate) fn into_api(self, state: &AppState) -> Response {
         api_problem(state, self.kind, self.detail)
     }
 }
@@ -58,6 +59,7 @@ struct Prepared {
     revision: Digest,
     ref_name: String,
     expected_head: Option<Digest>,
+    given: Vec<Signature>,
 }
 
 async fn commit(
@@ -87,19 +89,38 @@ pub(crate) async fn commit_as(
     principal: &Principal,
     body: CommitBody,
 ) -> Result<CommitResult, Reject> {
+    refuse_changes_with_signatures(&body)?;
     let body = crate::commit_changes::resolve(state, repo, principal, body).await?;
     let prepared = prepare(principal, body)?;
-    publish(state, repo, principal, &prepared).await
+    let checked = signatures::check_new(
+        state,
+        repo,
+        principal.account.id,
+        prepared.revision,
+        &prepared.given,
+    )
+    .await?;
+    let verified = checked.verified()
+        || signatures::is_verified(state, repo, prepared.revision, principal.account.id)
+            .await
+            .map_err(|err| signatures::store_reject(&err))?;
+    signatures::require_for_ref(state, repo, &prepared.ref_name, verified).await?;
+    publish(state, repo, principal, &prepared, checked.signatures).await
+}
+
+/// A `changes` commit has no revision id before the server builds it, so the client cannot sign it.
+fn refuse_changes_with_signatures(body: &CommitBody) -> Result<(), Reject> {
+    if body.changes.is_empty() || body.signatures.is_empty() {
+        return Ok(());
+    }
+    Err(Reject::new(
+        ProblemKind::InvalidRequest,
+        "A commit made from changes cannot carry signatures.",
+    ))
 }
 
 /// Check the body against the caller and the rules of a manifest.
 fn prepare(principal: &Principal, body: CommitBody) -> Result<Prepared, Reject> {
-    if !body.signatures.is_empty() {
-        return Err(Reject::new(
-            ProblemKind::InvalidRequest,
-            "Signatures are not accepted yet.",
-        ));
-    }
     check_ref_name(&body.ref_name)?;
     check_entries_sorted(&body.manifest)?;
     let manifest = Manifest::from_value(body.manifest)
@@ -114,6 +135,7 @@ fn prepare(principal: &Principal, body: CommitBody) -> Result<Prepared, Reject> 
         bytes,
         ref_name: body.ref_name,
         expected_head: body.expected_head,
+        given: body.signatures,
     })
 }
 
@@ -186,6 +208,7 @@ async fn publish(
     repo: &Repo,
     principal: &Principal,
     prepared: &Prepared,
+    signatures: Vec<NewSignature>,
 ) -> Result<CommitResult, Reject> {
     let request = CommitRequest {
         repo_id: repo.id,
@@ -196,10 +219,12 @@ async fn publish(
         author: principal.account.id,
         created_at: prepared.manifest.created_at.clone(),
         entries: entry_rows(&prepared.manifest),
+        signatures,
     };
     match state.meta.commit_revision(request).await {
         Ok(previous) => {
             audit_push(state, repo, principal, prepared).await;
+            crate::model_index::after_commit(state, repo, &prepared.ref_name).await;
             Ok(result_of(prepared, previous))
         }
         Err(MetaError::RefMoved { current }) => moved(prepared, current),

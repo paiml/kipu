@@ -25,7 +25,7 @@ use crate::tokens::Fields;
 /// Most runs listed on the Maintenance tab, newest first.
 const LIST_LIMIT: u32 = 50;
 const NOT_FOUND_DETAIL: &str = "No such maintenance run.";
-const BUSY_MESSAGE: &str =
+pub(crate) const BUSY_MESSAGE: &str =
     "Another maintenance job is still running. Wait for it to end, then start this one.";
 
 /// The routes of this module.
@@ -114,7 +114,17 @@ fn request_of(fields: &Fields) -> JobRequest {
             .filter(|name| !name.is_empty())
             .map(str::to_owned),
         quick: fields.get("quick").is_some(),
+        model: non_empty(fields, "model"),
+        to: non_empty(fields, "to"),
     }
+}
+
+/// The value of a form field, unless it is missing or empty.
+fn non_empty(fields: &Fields, name: &str) -> Option<String> {
+    fields
+        .get(name)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
 }
 
 /// The page of a run that the browser is sent to after it started.

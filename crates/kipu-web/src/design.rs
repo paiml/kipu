@@ -2,15 +2,18 @@
 //! The `/_design` gallery: every component, every visibility badge and every banner,
 //! rendered in whichever theme the visitor has selected.
 
+use kipu_core::signing::SignatureState;
 use kipu_core::Visibility;
 use maud::{html, Markup};
 
+use crate::catalog::pager;
 use crate::components::{
     banner, blank_slate, breadcrumb, button, checkbox_field, command_snippet, file_table,
     model_list, page_title, select_field, submit_button, tabs, text_field, visibility_badge,
     BannerKind, ButtonVariant, CheckboxField, Field, FileEntry, ModelRow, SelectField, Tab,
     VISIBILITIES,
 };
+use crate::trust::signature_badge;
 use crate::{icons, layout};
 
 /// Design system page listing every component.
@@ -25,6 +28,7 @@ pub fn design_gallery() -> Markup {
             }
             (section("Buttons", &buttons()))
             (section("Visibility badges", &badges()))
+            (section("Signature badges", &signature_badges()))
             (section("Banners", &banners()))
             (section("Tabs", &tab_demo()))
             (section("Boxes and model rows", &boxes()))
@@ -32,6 +36,7 @@ pub fn design_gallery() -> Markup {
             (section("Command snippet", &snippets()))
             (section("Blank slate", &blank()))
             (section("Breadcrumb", &crumbs()))
+            (section("Pager", &pagers()))
             (section("Forms", &forms()))
         },
     )
@@ -66,6 +71,19 @@ fn badges() -> Markup {
             @for visibility in VISIBILITIES {
                 (visibility_badge(visibility))
             }
+        }
+    }
+}
+
+/// One signature badge per state, and the unsigned badge.
+fn signature_badges() -> Markup {
+    html! {
+        div class="gallery-row" {
+            (signature_badge(Some(SignatureState::Verified)))
+            (signature_badge(Some(SignatureState::RevokedKey)))
+            (signature_badge(Some(SignatureState::UnknownKey)))
+            (signature_badge(Some(SignatureState::Invalid)))
+            (signature_badge(None))
         }
     }
 }
@@ -172,6 +190,11 @@ fn crumbs() -> Markup {
         (breadcrumb(&[("acme", Some("#acme")), ("classifier", None)]))
         (visibility_badge(Visibility::Gated))
     }
+}
+
+/// The pager of a list of several pages, halfway through.
+fn pagers() -> Markup {
+    pager(2, 7, Some("/models?page=1"), Some("/models?page=3"))
 }
 
 /// Labelled inputs with a hint, an error state and a submit button.

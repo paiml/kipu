@@ -40,9 +40,28 @@ pub struct CatalogView<'a> {
     pub filters: Vec<(&'a str, &'a str)>,
     /// Sidebar groups.
     pub facets: Vec<FacetGroup<'a>>,
-    /// The models that match, newest first.
+    /// The models on this page, in the order of `sort`.
     pub models: Vec<ModelRow<'a>>,
+    /// Models that match, on all pages.
+    pub total: u64,
+    /// Page shown, counted from 1.
+    pub page: u32,
+    /// Number of pages, at least 1.
+    pub pages: u32,
+    /// Address of the previous page, when there is one.
+    pub prev: Option<String>,
+    /// Address of the next page, when there is one.
+    pub next: Option<String>,
+    /// Sort order in effect: `updated`, `name` or `size`.
+    pub sort: &'a str,
 }
+
+/// Sort orders offered by the search form, as (value, label).
+const SORT_OPTIONS: [(&str, &str); 3] = [
+    ("updated", "Recently updated"),
+    ("name", "Name"),
+    ("size", "Size"),
+];
 
 /// The landing page: the search form and the latest models in two columns, over a dust
 /// background that fills the window behind the page. Typing in the search form filters the list in
@@ -58,7 +77,7 @@ pub fn landing_page(viewer: Option<&Viewer<'_>>, models: &[ModelRow<'_>]) -> Mar
                 p class="hero-lede" {
                     "Browse, pull and publish models on infrastructure you control."
                 }
-                (search_form("", &[], SearchBar::Hero))
+                (search_form("", &[], None, SearchBar::Hero))
             }
         }
     };
@@ -102,6 +121,7 @@ pub fn models_page(viewer: Option<&Viewer<'_>>, view: &CatalogView<'_>) -> Marku
                     (search_form(
                         view.query,
                         &view.filters,
+                        Some(view.sort),
                         if viewer.is_some() { SearchBar::WithCreate } else { SearchBar::Plain },
                     ))
                     div data-live="results" { (results(viewer, view)) }
@@ -123,8 +143,14 @@ enum SearchBar {
 }
 
 /// The search form: a GET form, so a result can be bookmarked. Active filters travel along as
-/// hidden fields, so searching narrows the current view instead of resetting it.
-fn search_form(query: &str, filters: &[(&str, &str)], bar: SearchBar) -> Markup {
+/// hidden fields, so searching narrows the current view instead of resetting it. `sort` is the
+/// order in effect; `None` leaves out the sort select, as on the landing page.
+fn search_form(
+    query: &str,
+    filters: &[(&str, &str)],
+    sort: Option<&str>,
+    bar: SearchBar,
+) -> Markup {
     let class = if bar == SearchBar::Hero {
         "search-bar search-bar-hero"
     } else {
@@ -140,12 +166,26 @@ fn search_form(query: &str, filters: &[(&str, &str)], bar: SearchBar) -> Markup 
                 span class="visually-hidden" { "Search models by name" }
                 input type="search" name="q" value=(query) placeholder="Search models" autocomplete="off";
             }
+            @if let Some(sort) = sort {
+                (sort_select(sort))
+            }
             @if bar != SearchBar::Hero {
                 button class="btn btn-primary" type="submit" { "Search" }
             }
             @if bar == SearchBar::WithCreate {
                 a class="btn btn-default btn-icon" href="/models/new"
                     aria-label="New model" title="New model" { (icons::plus()) }
+            }
+        }
+    }
+}
+
+/// The sort select. It submits with the search button; with script, changing it searches at once.
+fn sort_select(sort: &str) -> Markup {
+    html! {
+        select class="input sort-select" name="sort" aria-label="Sort models" {
+            @for (value, label) in SORT_OPTIONS {
+                option value=(value) selected[value == sort] { (label) }
             }
         }
     }
@@ -209,8 +249,9 @@ fn results(viewer: Option<&Viewer<'_>>, view: &CatalogView<'_>) -> Markup {
     let narrowed = !view.query.is_empty() || !view.filters.is_empty();
     html! {
         @if !view.models.is_empty() {
-            p class="muted result-count" { (count_text(view.models.len())) }
+            p class="muted result-count" { (count_text(view.total)) }
             (model_list(&view.models))
+            (pager(view.page, view.pages, view.prev.as_deref(), view.next.as_deref()))
         } @else if narrowed {
             (blank_slate(
                 &icons::search(),
@@ -224,9 +265,29 @@ fn results(viewer: Option<&Viewer<'_>>, view: &CatalogView<'_>) -> Markup {
     }
 }
 
-fn count_text(count: usize) -> String {
+/// The count above the list: "1 model" or "183 models".
+fn count_text(count: u64) -> String {
     let noun = if count == 1 { "model" } else { "models" };
     format!("{count} {noun}")
+}
+
+/// Links to the neighbouring pages and the position in the list. Nothing is shown when the
+/// matches fit on one page.
+#[must_use]
+pub fn pager(page: u32, pages: u32, prev: Option<&str>, next: Option<&str>) -> Markup {
+    html! {
+        @if pages > 1 {
+            nav class="pager" aria-label="Pages" {
+                @if let Some(prev) = prev {
+                    a class="btn btn-default" href=(prev) rel="prev" { "Previous" }
+                }
+                span class="pager-status" { "Page " (page) " of " (pages) }
+                @if let Some(next) = next {
+                    a class="btn btn-default" href=(next) rel="next" { "Next" }
+                }
+            }
+        }
+    }
 }
 
 /// The blank slate of an instance with no models, with the commands that publish the first.

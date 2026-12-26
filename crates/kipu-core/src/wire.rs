@@ -25,7 +25,8 @@ pub struct CreateModelRequest {
     pub namespace: String,
     /// Repository name.
     pub name: String,
-    /// Visibility keyword: `public`, `internal` or `private`. Defaults to `private`.
+    /// Visibility keyword: `public`, `view_only`, `internal` or `private`. The default of the
+    /// instance applies when it is absent.
     #[serde(default)]
     pub visibility: Option<String>,
     /// Storage backend name from the server configuration. The server default applies when
@@ -47,15 +48,24 @@ pub struct ModelSummary {
     pub default_branch: String,
     /// Revision at the head of the default branch, when it has one.
     pub head: Option<Digest>,
+    /// Creation time of that revision. Absent when nothing was pushed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    /// Bytes of the files of that revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
 }
 
 /// `GET /api/v1/models`: one page of repositories the caller may see.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelList {
-    /// The repositories of this page, ordered by namespace and name.
+    /// The repositories of this page, by namespace and name unless another order was asked for.
     pub models: Vec<ModelSummary>,
     /// Cursor for the next page, `null` on the last.
     pub next_cursor: Option<String>,
+    /// How many repositories match on all pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<u64>,
 }
 
 /// `GET /api/v1/whoami`: the account behind the credential.
@@ -204,7 +214,8 @@ pub struct CommitBody {
     /// Commit message for a `changes` commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// Detached signatures over the revision id. Not accepted yet.
+    /// Detached signatures over the revision id. A `changes` commit has none, because its id is not
+    /// known to the client.
     #[serde(default)]
     pub signatures: Vec<Signature>,
 }

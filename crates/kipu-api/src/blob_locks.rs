@@ -48,6 +48,15 @@ impl BlobLocks {
         used.retain(|_, lock| Arc::strong_count(lock) > 1);
         Arc::clone(used.entry((backend.to_owned(), digest)).or_default())
     }
+
+    /// Return once somebody waits for a blob that the caller holds.
+    #[cfg(test)]
+    pub(crate) async fn until_awaited(&self, backend: &str, digest: Digest) {
+        // The map, the holder and this call have one reference each.
+        while Arc::strong_count(&self.entry(backend, digest)) < 4 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    }
 }
 
 #[cfg(test)]

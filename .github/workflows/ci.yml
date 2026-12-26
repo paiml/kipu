@@ -56,7 +56,7 @@ jobs:
       coverage_on: tag
     secrets: inherit
 
-  # fmt, clippy -D warnings, the SATD scan, the cyclomatic and cognitive limits, and every test
+  # fmt, clippy -D warnings, the SATD scan, the cyclomatic and cognitive limits, pmat comply, and every test
   # of every target and doctest.
   checks:
     name: checks
@@ -77,6 +77,9 @@ jobs:
         run: scripts/ci-tools.sh pinned pmat
       - name: make fmt-check lint satd complexity test
         run: scripts/ci-tools.sh memory-tmp make fmt-check lint satd complexity test
+      # `make comply`, written out because the check looks for its own command in the required jobs.
+      - name: pmat comply check
+        run: pmat comply check --failures-only
       - name: Stop the rest of the run
         if: failure()
         env:
@@ -241,12 +244,14 @@ jobs:
           # container's address on the Docker network as well.
           for _ in $(seq 1 30); do
             for url in "http://127.0.0.1:$port/healthz" "http://$ip:8080/healthz"; do
-              curl -fsS --max-time 3 "$url" && exit 0
+              if curl -fsS --max-time 3 "$url"; then answered=yes; break 2; fi
             done
             sleep 1
           done
-          echo "::error::no answer from 127.0.0.1:$port or $ip:8080"
-          exit 1
+          if [ -z "${answered:-}" ]; then
+            echo "::error::no answer from 127.0.0.1:$port or $ip:8080"
+            exit 1
+          fi
       - name: Smoke test with the command-line client
         run: |
           token="$($DOCKER exec "$CONTAINER" kipu admin token --config /etc/kipu/kipu.toml --handle ada --name ci-smoke --scope models:admin --days 1)"

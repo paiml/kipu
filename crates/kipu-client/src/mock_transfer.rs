@@ -163,7 +163,7 @@ pub(crate) async fn complete(
     (StatusCode::CREATED, Json(CompleteResponse { blake3, size })).into_response()
 }
 
-pub(crate) async fn commit(
+pub(crate) fn commit(
     State(shared): State<Shared>,
     Path((_namespace, _name)): Path<(String, String)>,
     Json(body): Json<CommitBody>,

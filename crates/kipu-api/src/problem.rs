@@ -49,55 +49,90 @@ pub enum ProblemKind {
     ManifestNotCanonical,
     /// The client speaks a protocol major version this server does not.
     UnsupportedProtocol,
+    /// The organization takes only signed revisions on this branch or tag, and the revision is not
+    /// signed by a key of its author or organization.
+    SignatureRequired,
 }
+
+/// Every kind with the slug that ends its type URL and its fixed title.
+const NAMES: [(ProblemKind, &str, &str); 18] = [
+    (
+        ProblemKind::InvalidRequest,
+        "invalid-request",
+        "Invalid request",
+    ),
+    (
+        ProblemKind::Unauthenticated,
+        "unauthenticated",
+        "Unauthenticated",
+    ),
+    (ProblemKind::Forbidden, "forbidden", "Forbidden"),
+    (ProblemKind::NotFound, "not-found", "Not found"),
+    (
+        ProblemKind::SetupRequired,
+        "setup-required",
+        "Setup required",
+    ),
+    (
+        ProblemKind::RateLimited,
+        "rate-limited",
+        "Too many requests",
+    ),
+    (ProblemKind::Internal, "internal-error", "Internal error"),
+    (ProblemKind::ViewOnly, "view-only", "View-only repository"),
+    (ProblemKind::RefMoved, "ref-moved", "Reference moved"),
+    (ProblemKind::NameTaken, "name-taken", "Name taken"),
+    (ProblemKind::JobRunning, "job-running", "Job running"),
+    (
+        ProblemKind::UploadIncomplete,
+        "upload-incomplete",
+        "Upload incomplete",
+    ),
+    (ProblemKind::Purged, "purged", "Purged"),
+    (ProblemKind::TooLarge, "too-large", "Too large"),
+    (
+        ProblemKind::DigestMismatch,
+        "digest-mismatch",
+        "Digest mismatch",
+    ),
+    (
+        ProblemKind::ManifestNotCanonical,
+        "manifest-not-canonical",
+        "Manifest not canonical",
+    ),
+    (
+        ProblemKind::UnsupportedProtocol,
+        "unsupported-protocol",
+        "Unsupported protocol version",
+    ),
+    (
+        ProblemKind::SignatureRequired,
+        "signature-required",
+        "Signature required",
+    ),
+];
 
 impl ProblemKind {
     /// Slug that ends the problem type URL.
     #[must_use]
     pub fn slug(self) -> &'static str {
-        match self {
-            Self::InvalidRequest => "invalid-request",
-            Self::Unauthenticated => "unauthenticated",
-            Self::Forbidden => "forbidden",
-            Self::NotFound => "not-found",
-            Self::SetupRequired => "setup-required",
-            Self::RateLimited => "rate-limited",
-            Self::Internal => "internal-error",
-            Self::ViewOnly => "view-only",
-            Self::RefMoved => "ref-moved",
-            Self::NameTaken => "name-taken",
-            Self::JobRunning => "job-running",
-            Self::UploadIncomplete => "upload-incomplete",
-            Self::Purged => "purged",
-            Self::TooLarge => "too-large",
-            Self::DigestMismatch => "digest-mismatch",
-            Self::ManifestNotCanonical => "manifest-not-canonical",
-            Self::UnsupportedProtocol => "unsupported-protocol",
-        }
+        self.names().0
     }
 
     /// Short, fixed human-readable title.
     #[must_use]
     pub fn title(self) -> &'static str {
-        match self {
-            Self::InvalidRequest => "Invalid request",
-            Self::Unauthenticated => "Unauthenticated",
-            Self::Forbidden => "Forbidden",
-            Self::NotFound => "Not found",
-            Self::SetupRequired => "Setup required",
-            Self::RateLimited => "Too many requests",
-            Self::Internal => "Internal error",
-            Self::ViewOnly => "View-only repository",
-            Self::RefMoved => "Reference moved",
-            Self::NameTaken => "Name taken",
-            Self::JobRunning => "Job running",
-            Self::UploadIncomplete => "Upload incomplete",
-            Self::Purged => "Purged",
-            Self::TooLarge => "Too large",
-            Self::DigestMismatch => "Digest mismatch",
-            Self::ManifestNotCanonical => "Manifest not canonical",
-            Self::UnsupportedProtocol => "Unsupported protocol version",
-        }
+        self.names().1
+    }
+
+    /// The slug and the title. A test checks that the table holds every kind.
+    fn names(self) -> (&'static str, &'static str) {
+        NAMES
+            .iter()
+            .find(|(kind, _, _)| *kind == self)
+            .map_or(("internal-error", "Internal error"), |(_, slug, title)| {
+                (slug, title)
+            })
     }
 
     /// HTTP status sent with this problem.
@@ -106,7 +141,6 @@ impl ProblemKind {
         match self {
             Self::InvalidRequest | Self::UnsupportedProtocol => StatusCode::BAD_REQUEST,
             Self::Unauthenticated => StatusCode::UNAUTHORIZED,
-            Self::Forbidden | Self::ViewOnly => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::SetupRequired => StatusCode::SERVICE_UNAVAILABLE,
             Self::RateLimited => StatusCode::TOO_MANY_REQUESTS,
@@ -117,6 +151,7 @@ impl ProblemKind {
             Self::Purged => StatusCode::GONE,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::DigestMismatch | Self::ManifestNotCanonical => StatusCode::UNPROCESSABLE_ENTITY,
+            Self::Forbidden | Self::ViewOnly | Self::SignatureRequired => StatusCode::FORBIDDEN,
         }
     }
 }
@@ -215,7 +250,27 @@ mod tests {
             (ProblemKind::SetupRequired, "setup-required", 503),
             (ProblemKind::RateLimited, "rate-limited", 429),
             (ProblemKind::Internal, "internal-error", 500),
+            (ProblemKind::ViewOnly, "view-only", 403),
+            (ProblemKind::RefMoved, "ref-moved", 409),
+            (ProblemKind::NameTaken, "name-taken", 409),
+            (ProblemKind::JobRunning, "job-running", 409),
+            (ProblemKind::UploadIncomplete, "upload-incomplete", 409),
+            (ProblemKind::Purged, "purged", 410),
+            (ProblemKind::TooLarge, "too-large", 413),
+            (ProblemKind::DigestMismatch, "digest-mismatch", 422),
+            (
+                ProblemKind::ManifestNotCanonical,
+                "manifest-not-canonical",
+                422,
+            ),
+            (
+                ProblemKind::UnsupportedProtocol,
+                "unsupported-protocol",
+                400,
+            ),
+            (ProblemKind::SignatureRequired, "signature-required", 403),
         ];
+        assert_eq!(table.len(), NAMES.len());
         for (kind, slug, status) in table {
             assert_eq!(kind.slug(), slug);
             assert_eq!(kind.status().as_u16(), status);

@@ -4,7 +4,7 @@
 use kipu_core::wire_orgs::UpdateOrgRequest;
 use kipu_meta::{FieldVisibility, OrgProfile};
 
-use crate::validate::FieldError;
+use crate::validate::{is_plain_text, FieldError};
 
 const MAX_DISPLAY_NAME: usize = 100;
 const MAX_DESCRIPTION: usize = 500;
@@ -63,7 +63,7 @@ fn website(raw: &str) -> Result<String, FieldError> {
 
 /// Whether `text` has no control characters.
 fn no_controls(text: &str) -> bool {
-    !text.chars().any(char::is_control)
+    is_plain_text(text)
 }
 
 /// Whether `text` has no control characters and no spaces.
@@ -125,6 +125,9 @@ fn apply_flags(profile: &mut OrgProfile, request: &UpdateOrgRequest) -> Result<(
     profile.allow_member_repo_create = request
         .allow_member_repo_create
         .unwrap_or(profile.allow_member_repo_create);
+    profile.require_signatures = request
+        .require_signatures
+        .unwrap_or(profile.require_signatures);
     Ok(())
 }
 
@@ -165,6 +168,10 @@ pub(crate) fn changed_fields(old: &OrgProfile, new: &OrgProfile) -> Vec<&'static
         (
             "allow_member_repo_create",
             old.allow_member_repo_create != new.allow_member_repo_create,
+        ),
+        (
+            "require_signatures",
+            old.require_signatures != new.require_signatures,
         ),
     ]
     .into_iter()

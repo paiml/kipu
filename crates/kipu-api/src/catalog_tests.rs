@@ -33,56 +33,102 @@ fn filters_are_trimmed_cut_and_lower_cased_but_the_search_keeps_its_case() {
 }
 
 #[test]
-fn a_choice_toggles_and_the_address_carries_every_filter_that_is_on() {
-    let base = Filters {
-        q: Some("a b".to_owned()),
-        ..Filters::default()
+fn a_listing_leaves_out_its_defaults_and_keeps_the_rest() {
+    assert_eq!(Listing::default().href(), "/models");
+    let search = Listing {
+        filters: Filters {
+            q: Some("a b".to_owned()),
+            ..Filters::default()
+        },
+        sort: Sort::Name,
+        page: 3,
     };
-    assert_eq!(base.href(), "/models?q=a%20b");
-    let on = base.toggled("category", "ocr");
-    assert_eq!(on.href(), "/models?q=a%20b&category=ocr");
-    assert_eq!(on.active(), vec![("category", "ocr")]);
-    let both = on.toggled("owner", "ada");
-    assert_eq!(both.href(), "/models?q=a%20b&category=ocr&owner=ada");
+    assert_eq!(search.href(), "/models?q=a%20b&sort=name&page=3");
+    assert_eq!(search.on_page(1).href(), "/models?q=a%20b&sort=name");
     assert_eq!(
-        both.toggled("category", "ocr").href(),
-        "/models?q=a%20b&owner=ada"
+        search.on_page(2).on_page(1).href(),
+        "/models?q=a%20b&sort=name"
     );
-    assert_eq!(Filters::default().href(), "/models");
+}
+
+#[test]
+fn a_facet_link_toggles_its_choice_and_goes_back_to_the_first_page() {
+    let counted: Vec<Counted> = vec![("Categories", "category", vec![("ocr".to_owned(), 2)])];
+    let search = Listing {
+        filters: Filters {
+            q: Some("a b".to_owned()),
+            ..Filters::default()
+        },
+        sort: Sort::Name,
+        page: 3,
+    };
+    let groups = facet_groups(&counted, &search);
+    assert_eq!(
+        groups[0].items[0].href,
+        "/models?q=a%20b&category=ocr&sort=name"
+    );
+    assert!(!groups[0].items[0].active);
+    let on = Listing {
+        filters: Filters {
+            category: Some("ocr".to_owned()),
+            ..Filters::default()
+        },
+        sort: Sort::Size,
+        page: 2,
+    };
+    let groups = facet_groups(&counted, &on);
+    assert_eq!(groups[0].items[0].href, "/models?sort=size");
+    assert!(groups[0].items[0].active);
 }
 
 #[test]
 fn the_most_common_choices_come_first_and_a_chosen_one_is_kept() {
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for index in 0..20 {
-        counts.insert(format!("c{index:02}"), 100 - index);
-    }
-    let shown = top(counts.clone(), None);
+    let counted: Vec<(String, u64)> = (0..20)
+        .map(|index| (format!("c{index:02}"), 100 - index))
+        .collect();
+    let shown = top(counted.clone(), None);
     assert_eq!(shown.len(), MAX_CHOICES);
     assert_eq!(shown[0], ("c00".to_owned(), 100));
     assert!(!shown.iter().any(|(value, _)| value == "c19"));
-    let kept = top(counts, Some("c19"));
+    let kept = top(counted, Some("c19"));
     assert_eq!(kept.len(), MAX_CHOICES + 1);
     assert_eq!(kept.last().map(|(v, _)| v.as_str()), Some("c19"));
 }
 
 #[test]
-fn facet_links_toggle_and_mark_the_active_choice() {
-    let counted: Vec<Counted> = vec![("Categories", "category", vec![("ocr".to_owned(), 2)])];
-    let off = facet_groups(&counted, &Filters::default());
-    assert_eq!(off[0].items[0].href, "/models?category=ocr");
-    assert!(!off[0].items[0].active);
-    let on = Filters {
-        category: Some("ocr".to_owned()),
-        ..Filters::default()
-    };
-    let active = facet_groups(&counted, &on);
-    assert_eq!(active[0].items[0].href, "/models");
-    assert!(active[0].items[0].active);
+fn a_facet_value_the_filter_would_cut_short_is_not_offered() {
+    let long = "x".repeat(MAX_TEXT_CHARS + 1);
+    let shown = top(vec![(long, 3), ("ocr".to_owned(), 1)], None);
+    assert_eq!(shown, vec![("ocr".to_owned(), 1)]);
 }
 
-#[tokio::test]
-async fn the_models_view_lists_newest_first_with_a_sidebar_and_filters() {
+#[test]
+fn a_page_that_is_not_a_whole_number_from_one_is_the_first_page() {
+    for text in ["-1", "abc", "0", "1.5", "", "99999999999999999999"] {
+        assert_eq!(parse_page(Some(text)), 1, "{text}");
+    }
+    assert_eq!(parse_page(None), 1);
+    assert_eq!(parse_page(Some(" 3 ")), 3);
+}
+
+#[test]
+fn an_unknown_sort_is_the_default_order() {
+    assert_eq!(Sort::parse(Some("<script>")), Sort::Updated);
+    assert_eq!(Sort::parse(None), Sort::Updated);
+    assert_eq!(Sort::parse(Some("name")), Sort::Name);
+    assert_eq!(Sort::parse(Some("size")), Sort::Size);
+}
+
+#[test]
+fn a_page_holds_thirty_models_and_an_empty_list_is_one_page() {
+    assert_eq!(pages_of(0), 1);
+    assert_eq!(pages_of(30), 1);
+    assert_eq!(pages_of(31), 2);
+    assert_eq!(pages_of(65), 3);
+}
+
+/// A server with `ada/older` and then `ada/newer`, whose cards differ in task and license.
+async fn older_and_newer() -> Fixture {
     let (fx, token, id) = ada().await;
     let older = card("text-generation", "llm, demo", "aprender", "apache-2.0");
     let newer = card("image-to-text", "ocr", "aprender", "mit");
@@ -104,7 +150,12 @@ async fn the_models_view_lists_newest_first_with_a_sidebar_and_filters() {
         Vec::new(),
     )
     .await;
+    fx
+}
 
+#[tokio::test]
+async fn the_models_view_lists_newest_first_with_a_sidebar_and_filters() {
+    let fx = older_and_newer().await;
     let (status, html) = page(&fx, "/models").await;
     assert_eq!(status, StatusCode::OK);
     assert!(
@@ -214,27 +265,6 @@ async fn a_visitor_gets_the_landing_page_and_a_signed_in_person_is_sent_to_the_m
     let old = send(&fx.app, get_with("/?q=bert", None, Some(HTML))).await;
     assert_eq!(old.status(), StatusCode::SEE_OTHER);
     assert_eq!(old.headers()[header::LOCATION], "/models?q=bert");
-}
-
-#[tokio::test]
-async fn a_revision_is_read_once_and_the_cache_is_bounded() {
-    let fx = ada_with_one_card().await;
-    assert!(fx.state.card_meta.is_empty());
-    let _ = page(&fx, "/models").await;
-    assert_eq!(fx.state.card_meta.len(), 1);
-    let _ = page(&fx, "/models").await;
-    assert_eq!(
-        fx.state.card_meta.len(),
-        1,
-        "the second listing reuses the entry"
-    );
-    let meta = crate::state::CardMetaCache::default();
-    for index in 0..4097_u32 {
-        let digest = kipu_core::Digest::blake3_of(&index.to_le_bytes());
-        meta.put(digest, Arc::new(CardMeta::default()));
-    }
-    assert_eq!(meta.len(), 1, "the cache starts over when it is full");
-    assert!(format!("{meta:?}").contains("revisions"));
 }
 
 #[tokio::test]
@@ -378,10 +408,126 @@ async fn a_signed_in_list_is_never_kept_by_a_shared_cache() {
     assert_eq!(signed.headers()[header::CACHE_CONTROL], "private, no-store");
 }
 
-#[test]
-fn a_facet_value_the_filter_would_cut_short_is_not_offered() {
-    let long = "x".repeat(MAX_TEXT_CHARS + 1);
-    let counts = BTreeMap::from([(long, 3), ("ocr".to_owned(), 1)]);
-    let shown = top(counts, None);
-    assert_eq!(shown, vec![("ocr".to_owned(), 1)]);
+/// Creates `count` empty public models of ada, named `pg00`, `pg01` and so on.
+async fn many_models(fx: &Fixture, token: &str, count: u32) {
+    for index in 0..count {
+        let name = format!("pg{index:02}");
+        let status = crate::transfer_tests::create(fx, token, &name, "public").await;
+        assert_eq!(status, StatusCode::CREATED, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn the_list_pages_thirty_at_a_time_and_a_page_past_the_end_is_the_last() {
+    let (fx, token, _) = ada().await;
+    many_models(&fx, &token, 65).await;
+    let (_, first) = page(&fx, "/models").await;
+    assert!(first.contains("65 models") && first.contains("Page 1 of 3"));
+    assert!(first.contains("ada/pg29") && !first.contains("ada/pg30"));
+    assert!(first.contains("href=\"/models?page=2\""), "next: {first}");
+    let (_, second) = page(&fx, "/models?page=2").await;
+    assert!(second.contains("ada/pg30") && second.contains("Page 2 of 3"));
+    assert!(!second.contains("ada/pg29") && !second.contains("ada/pg60"));
+    assert!(second.contains("rel=\"prev\"") && second.contains("rel=\"next\""));
+    let (status, last) = page(&fx, "/models?page=3").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(last.contains("ada/pg64") && !last.contains("ada/pg59"));
+    let (status, beyond) = page(&fx, "/models?page=99").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(beyond.contains("ada/pg64") && beyond.contains("Page 3 of 3"));
+}
+
+#[tokio::test]
+async fn pager_links_keep_the_search_and_the_sort() {
+    let (fx, token, _) = ada().await;
+    many_models(&fx, &token, 65).await;
+    let (_, first) = page(&fx, "/models?q=pg&sort=name").await;
+    assert!(
+        first.contains("href=\"/models?q=pg&amp;sort=name&amp;page=2\""),
+        "{first}"
+    );
+    let (_, second) = page(&fx, "/models?q=pg&sort=name&page=2").await;
+    assert!(
+        second.contains("href=\"/models?q=pg&amp;sort=name&amp;page=3\""),
+        "{second}"
+    );
+    assert!(
+        second.contains("href=\"/models?q=pg&amp;sort=name\""),
+        "{second}"
+    );
+}
+
+#[tokio::test]
+async fn hostile_page_and_sort_values_show_the_first_page() {
+    let (fx, token, _) = ada().await;
+    many_models(&fx, &token, 31).await;
+    let queries = [
+        "page=-1",
+        "page=abc",
+        "page=0",
+        "page=99999999999999999999",
+        "page=%00",
+        "sort=%3Cscript%3E",
+        "sort=bogus&page=%20",
+        "sort=name%27%20OR%201%3D1",
+    ];
+    for query in queries {
+        let (status, html) = page(&fx, &format!("/models?{query}")).await;
+        assert_eq!(status, StatusCode::OK, "{query}");
+        assert!(
+            html.contains("ada/pg00") && html.contains("Page 1 of 2"),
+            "{query}"
+        );
+        assert!(!html.contains("<script>"), "{query}");
+    }
+}
+
+#[tokio::test]
+async fn a_word_of_the_card_finds_its_model() {
+    let (fx, token, id) = ada().await;
+    let body = "# Card\nTrained for medical segmentation of retinas.\n";
+    push_files(
+        &fx,
+        &token,
+        id,
+        "scan",
+        &[("README.md", body.as_bytes())],
+        Vec::new(),
+    )
+    .await;
+    let (_, found) = page(&fx, "/models?q=retinas").await;
+    assert!(found.contains("ada/scan") && found.contains("1 model<"));
+    let (_, none) = page(&fx, "/models?q=bridges").await;
+    assert!(none.contains("No models match"));
+}
+
+#[tokio::test]
+async fn totals_and_counts_leave_out_what_a_visitor_cannot_see() {
+    let fx = restricted_model(kipu_core::Visibility::Private).await;
+    let (_, html) = page(&fx, "/models").await;
+    assert!(html.contains("1 model<"), "{html}");
+    assert!(html.contains("open-task") && !html.contains("secret-task"));
+    for secret in SECRETS {
+        assert!(!html.contains(secret), "{secret}");
+    }
+    let owner = signed_in_cookie_for_ada(&fx).await;
+    let own =
+        crate::tests::text_of(send(&fx.app, get_with("/models", Some(&owner), Some(HTML))).await)
+            .await;
+    assert!(own.contains("2 models") && own.contains("secret-task"));
+}
+
+#[tokio::test]
+async fn a_persons_namespace_page_lists_what_the_caller_may_see() {
+    let fx = restricted_model(kipu_core::Visibility::Private).await;
+    let (status, html) = page(&fx, "/models/ada").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("ada/open") && !html.contains("ada/secret"));
+    assert!(!html.contains("secret-task"));
+    let owner = signed_in_cookie_for_ada(&fx).await;
+    let signed = crate::tests::text_of(
+        send(&fx.app, get_with("/models/ada", Some(&owner), Some(HTML))).await,
+    )
+    .await;
+    assert!(signed.contains("ada/secret") && signed.contains("badge-private"));
 }

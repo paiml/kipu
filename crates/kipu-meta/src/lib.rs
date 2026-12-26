@@ -1,46 +1,73 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Metadata store: the `MetadataStore` trait, its record types and error type.
 //!
-//! Implementations live in [`sqlite`]. The shared [`conformance`] suite is what every
+//! Implementations live in [`sqlite`] and [`postgres`]. The shared [`conformance`] suite is what every
 //! implementation must pass.
 
+mod access;
+mod backup;
+mod backup_format;
+mod backup_tables;
 pub mod conformance;
+mod conformance_access;
 mod conformance_admin;
+mod conformance_backup;
 mod conformance_gc;
+mod conformance_identities;
 mod conformance_jobs;
 mod conformance_lifecycle;
 mod conformance_locations;
+mod conformance_moves;
 mod conformance_orgs;
+mod conformance_privacy;
+mod conformance_search;
+mod conformance_signing;
 mod conformance_teams;
 mod conformance_transfer;
+mod identities;
 mod lifecycle;
 mod maintenance;
 mod orgs;
+#[allow(clippy::duplicate_mod)] // Both stores compile the statements in `sql`.
+pub mod postgres;
+mod privacy;
+mod search;
+mod signing;
+#[allow(clippy::duplicate_mod)] // Both stores compile the statements in `sql`.
 pub mod sqlite;
-mod sqlite_admin;
-mod sqlite_gc;
-mod sqlite_jobs;
-mod sqlite_lifecycle;
-mod sqlite_locations;
-mod sqlite_maintenance;
-mod sqlite_orgs;
-mod sqlite_teams;
-mod sqlite_transfer;
 mod teams;
 mod transfer;
 mod validate;
 
+use std::collections::HashMap;
 use std::str::FromStr;
 
 use async_trait::async_trait;
 use kipu_core::{CoreError, Digest, EntityId, Visibility};
 
+pub use access::{AccessStore, HeldGrant, PasswordReset, SuspendedBy, Suspension};
+pub use backup::{
+    BackupEnd, BackupError, BackupHeader, BackupStore, BACKUP_FORMAT, BACKUP_VERSION,
+};
+pub use identities::{Identity, IdentityStore, MappedTeam, NewIdentity, TeamSync, Unlinked};
 pub use lifecycle::Tombstone;
-pub use maintenance::{BlobMark, Job, JobKind, JobState, MaintenanceStore, RevisionMarks};
+pub use maintenance::{
+    BackendSwitch, BlobMark, Job, JobKind, JobState, MaintenanceStore, RevisionMarks,
+};
 pub use orgs::{
     FieldVisibility, Invitation, InviteOutcome, Member, MemberChange, Org, OrgDeletion, OrgProfile,
     OrgStore,
 };
+pub use postgres::PgStore;
+pub use privacy::{
+    AuthoredRevision, EraseBlocker, EraseOutcome, OwnedRepo, PersonalData, PrivacyStore,
+    SessionInfo, PSEUDONYM_PREFIX,
+};
+pub use search::{
+    index_text, words, Audience, FoundHead, FoundModel, ModelCounts, ModelFilter, ModelIndex,
+    ModelPage, ModelSort, ModelStart, SearchStore, MAX_INDEX_TEXT,
+};
+pub use signing::{KeyOwner, NewSignature, SigningKey, SigningStore, StoredSignature};
 pub use sqlite::SqliteStore;
 pub use teams::{AccountGrants, RepoGrant, Subject, Team, TeamStore};
 pub use transfer::{NewUpload, RefRecord, RevisionRecord, Upload, UploadState};
@@ -79,7 +106,7 @@ pub type Result<T> = std::result::Result<T, MetaError>;
 pub enum AccountState {
     /// The account can sign in.
     Active,
-    /// Sign-in is blocked by an administrator.
+    /// Sign-in is blocked, by an administrator or by the sign-in service.
     Suspended,
     /// The personal data was erased; the handle remains reserved.
     Erased,
@@ -274,6 +301,8 @@ pub struct CommitRequest {
     pub created_at: String,
     /// Files of the revision; every blob must already be stored.
     pub entries: Vec<EntryRow>,
+    /// Signatures over the revision id, already checked by the caller.
+    pub signatures: Vec<NewSignature>,
 }
 
 /// Input for [`MetadataStore::create_session`].
@@ -397,9 +426,22 @@ pub enum AdminChange {
 
 /// Control-plane storage: settings, accounts, repositories, revisions, refs and audit.
 #[async_trait]
-pub trait MetadataStore: OrgStore + TeamStore + MaintenanceStore {
+pub trait MetadataStore:
+    OrgStore
+    + AccessStore
+    + TeamStore
+    + MaintenanceStore
+    + SearchStore
+    + BackupStore
+    + SigningStore
+    + PrivacyStore
+    + IdentityStore
+{
     /// Apply every pending schema migration. Safe to call repeatedly.
     async fn migrate(&self) -> Result<()>;
+    /// Claim the database for this server for as long as the store lives. False when another
+    /// running server has it: jobs and locks inside a server do not reach across servers.
+    async fn claim_server(&self) -> Result<bool>;
     /// Read an instance setting.
     async fn get_setting(&self, key: &str) -> Result<Option<String>>;
     /// Create or overwrite an instance setting.
@@ -472,6 +514,15 @@ pub trait MetadataStore: OrgStore + TeamStore + MaintenanceStore {
     async fn get_blob(&self, blake3: Digest) -> Result<Option<BlobRecord>>;
     /// A revision of a repository, with its manifest bytes.
     async fn get_revision(&self, repo_id: EntityId, id: Digest) -> Result<Option<RevisionRecord>>;
+    /// The revision of a repository whose id starts with `hex`, 40 or more lowercase hexadecimal
+    /// digits of its BLAKE3 digest. `None` for shorter or other text, and when two ids match.
+    async fn revision_by_prefix(&self, repo_id: EntityId, hex: &str) -> Result<Option<Digest>>;
+    /// The SHA-256 of the files of a revision by their BLAKE3 digest, where one is recorded.
+    async fn revision_sha256s(
+        &self,
+        repo_id: EntityId,
+        revision: Digest,
+    ) -> Result<HashMap<Digest, Digest>>;
     /// The files of a revision, ordered by path.
     async fn list_entries(&self, repo_id: EntityId, revision: Digest) -> Result<Vec<EntryRow>>;
     /// File count and total size in bytes of one revision.
@@ -501,7 +552,8 @@ pub trait MetadataStore: OrgStore + TeamStore + MaintenanceStore {
     async fn commit_revision(&self, req: CommitRequest) -> Result<Option<Digest>>;
     /// The revision a reference points at, if the reference exists.
     async fn get_ref(&self, repo_id: EntityId, name: &str) -> Result<Option<Digest>>;
-    /// Append an audit event. Events are never updated or deleted.
+    /// Append an audit event. Events are never updated, and are deleted only by
+    /// [`PrivacyStore::delete_audit_before`].
     async fn append_audit(&self, event: AuditEvent) -> Result<()>;
     /// The most recent audit events, newest first.
     async fn list_audit(&self, limit: u32) -> Result<Vec<AuditEvent>>;

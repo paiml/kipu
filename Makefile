@@ -1,4 +1,6 @@
-.PHONY: wasm browser-test build test fmt fmt-check lint complexity satd gate cov deny tdg dead-code enforce fuzz hooks clean
+.SUFFIXES:
+.DELETE_ON_ERROR:
+.PHONY: comply wasm browser-test build test fmt fmt-check lint complexity satd gate cov deny tdg dead-code enforce fuzz hooks package clean
 
 build:
 	cargo build --workspace --all-targets
@@ -29,7 +31,14 @@ satd:
 		(echo "SATD comments found" && exit 1)
 
 # Everything CI runs, in fail-fast order.
-gate: fmt-check lint satd complexity test enforce
+gate: fmt-check lint satd complexity comply test enforce
+
+# The project-wide checks of pmat. Its limits are in .pmat-gates.toml, and
+# the checks that are turned off are in .pmat.yaml, each with the reason. pmat grades functions
+# from an index that it does not refresh by itself, so the index is rebuilt first.
+comply:
+	@pmat query main --rebuild-index --limit 1 > /dev/null
+	pmat comply check --failures-only
 
 # The floor is the last measured value, rounded down (96.4% on 2026-12-15). It only goes up.
 # Set LLVM_COV and LLVM_PROFDATA if llvm-tools-preview is not installed through rustup.
@@ -67,6 +76,11 @@ wasm:
 # Run it in a container or CI image, not on a workstation.
 browser-test:
 	scripts/browser_upload_test.py --endpoint "$(ENDPOINT)" --handle "$(HANDLE)" --password "$(PASSWORD)"
+
+# Release archive in dist/: the binary built in the pinned builder image, the systemd unit, the
+# example configuration, LICENSE, NOTICE and SHA256SUMS. Publishes nothing.
+package:
+	scripts/package.sh
 
 # Pre-commit hooks. Needs a git repository: run `git init` first.
 hooks:

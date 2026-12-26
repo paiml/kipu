@@ -12,7 +12,7 @@ use axum::extract::{Form, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::Extension;
-use kipu_core::timestamp;
+use kipu_core::{timestamp, Digest};
 use kipu_meta::{Account, AccountState, AuditEvent, MetaError, NewSession};
 use kipu_web::account::{login_page, LoginForm};
 use serde::Deserialize;
@@ -23,6 +23,7 @@ use crate::http::{
     html_with_cookie, html_with_optional_cookie, respond_problem, see_other_with_cookies,
     with_retry_after,
 };
+use crate::oidc_checks;
 use crate::password::{dummy_verify, verify_password};
 use crate::problem::ProblemKind;
 use crate::session;
@@ -30,6 +31,8 @@ use crate::state::AppState;
 
 /// The one message for every failed sign-in.
 const INCORRECT: &str = "Handle or password is incorrect.";
+/// Shown only after the right password, to somebody whom the service has not vouched for.
+const LAPSED: &str = "Log in with the external sign-in service below to continue.";
 const CSRF_DETAIL: &str = "The form could not be verified. Reload the page and try again.";
 const THROTTLED_DETAIL: &str =
     "Too many failed sign-in attempts for this handle. Wait a few minutes and try again.";
@@ -53,6 +56,9 @@ pub struct NextQuery {
     /// Where to go after signing in.
     pub next: Option<String>,
 }
+
+/// Digits of the password fingerprint in the key of the throttle.
+const ATTEMPTS_DIGITS: usize = 16;
 
 /// Body of `POST /login`.
 #[derive(Deserialize)]
@@ -87,6 +93,7 @@ pub struct LogoutForm {
 
 /// `GET /login`: the sign-in form with a CSRF value, or a redirect for a signed-in caller.
 pub async fn login_form(
+    State(state): State<AppState>,
     Extension(auth): Extension<Auth>,
     headers: HeaderMap,
     Query(query): Query<NextQuery>,
@@ -101,6 +108,7 @@ pub async fn login_form(
         handle: "",
         csrf: &csrf,
         next: Some(&next),
+        external: external_name(&state),
     };
     let html = login_page(&form).into_string();
     html_with_optional_cookie(StatusCode::OK, html, set_cookie)
@@ -123,10 +131,14 @@ pub async fn login_submit(
         );
     }
     let handle = form.handle.as_deref().unwrap_or_default().trim().to_owned();
-    if let Err(wait) = state.throttle.check(&handle, unix_now()) {
+    let attempts = match lookup(&state, &handle).await {
+        Ok(account) => attempts_key(&handle, account.as_ref()),
+        Err(err) => return internal_failure(&state, &headers, LOGIN_PATH, &err),
+    };
+    if let Err(wait) = state.throttle.check(&attempts, unix_now()) {
         return throttled(&state, &headers, wait);
     }
-    match try_sign_in(&state, &headers, &form, &handle).await {
+    match try_sign_in(&state, &headers, &form, &handle, &attempts).await {
         Ok(response) => response,
         Err(err) => internal_failure(&state, &headers, LOGIN_PATH, &err),
     }
@@ -165,13 +177,34 @@ async fn try_sign_in(
     headers: &HeaderMap,
     form: &SignInForm,
     handle: &str,
+    attempts: &str,
 ) -> Result<Response, MetaError> {
     let password = form.password.clone().unwrap_or_default();
     match active_match(state, handle, password).await? {
-        Some(account) => {
-            start_session(state, headers, handle, &account, form.next.as_deref()).await
+        Some(account) if oidc_checks::has_lapsed(state, &account).await? => {
+            let next = safe_next(form.next.as_deref());
+            Ok(form_again(&next, external_name(state), LAPSED))
         }
-        None => fail_sign_in(state, handle, form.next.as_deref()).await,
+        Some(account) => {
+            let next = form.next.as_deref();
+            start_session(state, headers, &account, next, EMPTY_DETAIL).await
+        }
+        None => {
+            state.throttle.record_failure(attempts, unix_now());
+            fail_sign_in(state, handle, form.next.as_deref()).await
+        }
+    }
+}
+
+/// What failed attempts are counted under: the handle and, for an account, its present password. A
+/// password that was reset is not locked out by the attempts at the one before it.
+fn attempts_key(handle: &str, account: Option<&Account>) -> String {
+    match account {
+        Some(account) => {
+            let present = Digest::sha256_of(account.password_hash.as_bytes()).hex();
+            format!("{}#{}", account.handle, &present[..ATTEMPTS_DIGITS])
+        }
+        None => handle.to_owned(),
     }
 }
 
@@ -206,7 +239,7 @@ async fn lookup(state: &AppState, handle: &str) -> Result<Option<Account>, MetaE
 /// which always answers `false`. A failed thread also answers `false`.
 async fn check_in_background(password: String, stored: Option<String>) -> bool {
     tokio::task::spawn_blocking(move || {
-        if let Some(hash) = stored {
+        if let Some(hash) = stored.filter(|hash| !hash.is_empty()) {
             return verify_password(&password, &hash);
         }
         dummy_verify(&password);
@@ -216,30 +249,34 @@ async fn check_in_background(password: String, stored: Option<String>) -> bool {
     .unwrap_or(false)
 }
 
-/// Record the failure, write the audit event and show the form again with the generic message.
+/// Write the audit event of the failure and show the form again with the generic message.
 async fn fail_sign_in(
     state: &AppState,
     handle: &str,
     next: Option<&str>,
 ) -> Result<Response, MetaError> {
-    state.throttle.record_failure(handle, unix_now());
     let target: String = handle.chars().take(MAX_AUDIT_HANDLE_CHARS).collect();
     state
         .meta
         .append_audit(audit(ANONYMOUS, FAILED_ACTION, format!("handle:{target}")))
         .await?;
-    Ok(form_again(&safe_next(next)))
+    Ok(form_again(
+        &safe_next(next),
+        external_name(state),
+        INCORRECT,
+    ))
 }
 
-/// The sign-in form with a fresh CSRF value, the generic message, and an empty handle field, so
-/// the response does not depend on whether the handle exists.
-fn form_again(next: &str) -> Response {
+/// The sign-in form with a fresh CSRF value, `message`, and an empty handle field. The message
+/// for a failure is the same whether or not the handle exists.
+fn form_again(next: &str, external: Option<&str>, message: &str) -> Response {
     let csrf = csrf::random_token(CSRF_BYTES);
     let form = LoginForm {
-        error: Some(INCORRECT),
+        error: Some(message),
         handle: "",
         csrf: &csrf,
         next: Some(next),
+        external,
     };
     html_with_cookie(
         StatusCode::UNAUTHORIZED,
@@ -248,17 +285,19 @@ fn form_again(next: &str) -> Response {
     )
 }
 
-/// Store a new session for `account`, audit the sign-in and redirect to `next`. The cookie
-/// carries the session value, and the stored row keeps only its hash. The CSRF cookie is cleared
-/// so that the next page render issues a fresh one.
-async fn start_session(
+/// Store a new session for `account`, audit the sign-in with `detail` and redirect to `next`. The
+/// cookie carries the session value, and the stored row keeps only its hash. The CSRF cookie is
+/// cleared so that the next page render issues a fresh one.
+pub(crate) async fn start_session(
     state: &AppState,
     headers: &HeaderMap,
-    handle: &str,
     account: &Account,
     next: Option<&str>,
+    detail: &str,
 ) -> Result<Response, MetaError> {
-    state.throttle.record_success(handle);
+    let attempts = attempts_key(&account.handle, Some(account));
+    state.throttle.record_success(&attempts);
+    let days = state.config.retention.session_days;
     let value = session::new_cookie_value();
     state
         .meta
@@ -267,17 +306,18 @@ async fn start_session(
             account_id: account.id,
             ip: None,
             user_agent: user_agent(headers),
-            expires_at: session::expires_at_from_now(),
+            expires_at: session::expires_at_from_now(days),
         })
         .await?;
     let actor = account.id.to_string();
     let target = format!("account:{}", account.id);
-    state
-        .meta
-        .append_audit(audit(&actor, SUCCEEDED_ACTION, target))
-        .await?;
+    let event = AuditEvent {
+        detail: detail.to_owned(),
+        ..audit(&actor, SUCCEEDED_ACTION, target)
+    };
+    state.meta.append_audit(event).await?;
     let cookies = [
-        session::set_cookie(&value, secure(state)),
+        session::set_cookie(&value, secure(state), days),
         csrf::CLEAR_COOKIE.to_owned(),
     ];
     Ok(see_other_with_cookies(&safe_next(next), &cookies))
@@ -350,6 +390,11 @@ fn user_agent(headers: &HeaderMap) -> Option<String> {
 /// Whether session cookies must carry `Secure`, from the configured public address.
 fn secure(state: &AppState) -> bool {
     session::secure_for(&state.config.server.base_url)
+}
+
+/// The name of the external sign-in service, when one is configured. It adds a button to the form.
+fn external_name(state: &AppState) -> Option<&str> {
+    state.config.oidc.as_ref().map(|oidc| oidc.name.as_str())
 }
 
 /// Seconds since the Unix epoch, or zero if the clock is before it.

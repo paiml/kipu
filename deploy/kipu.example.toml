@@ -1,40 +1,74 @@
 # SPDX-License-Identifier: Apache-2.0
 # Example Kipu configuration.
 #
-# Install as /etc/kipu/kipu.toml. The systemd unit (deploy/kipu.service) reads it
-# from there; the container image expects it mounted at the same path (Dockerfile).
+# Install as /etc/kipu/kipu.toml. The systemd unit (deploy/kipu.service) reads it from there.
+# The container image expects it mounted at the same path (Dockerfile), and deploy/compose.yaml
+# mounts deploy/kipu.compose.toml for a PostgreSQL deployment.
 #
-# Status: `kipu serve` reads data_dir, [server], [database], [limits], [gc] and [storage.<name>]
-# with kind = "local" or "s3". The smb kind is refused at startup. [bootstrap]
-# is read at startup and does what `kipu admin bootstrap` does.
+# `kipu serve` reads every table below. A key that is left out takes the default named in its
+# comment. Tables and keys that are commented out are off until their lines are uncommented.
 
 # Runtime state directory. The first-run unlock token is written to
-# {data_dir}/secrets/initial-admin-token. This top-level key must
-# stay above the first [table] header. The systemd unit makes only
-# /var/lib/kipu writable (StateDirectory=kipu), so keep the database and blobs
-# under it, or add ReadWritePaths= to the unit.
+# {data_dir}/secrets/initial-admin-token. This top-level key must stay above the first [table]
+# header. Default ./data. The systemd unit makes only /var/lib/kipu writable (StateDirectory=kipu),
+# so keep the database and blobs under it, or add ReadWritePaths= to the unit.
 data_dir = "/var/lib/kipu"
 
 [server]
-# Loopback by default: only this machine can connect. For a team
-# server, bind a LAN address and put a TLS terminator in front. Any
-# non-loopback listener needs TLS. A container needs 0.0.0.0:8080
-# so the published port reaches the process.
+# Address the HTTP listener binds. Default 127.0.0.1:8080, which only this machine can reach.
+# Kipu serves plain HTTP. Keep this on loopback and put a TLS-terminating reverse proxy in front
+# (deploy/Caddyfile is one). A container listens on 0.0.0.0:8080 so the published port reaches
+# the process.
 listen = "127.0.0.1:8080"
-# Public address clients use. For a local-only instance, "http://127.0.0.1:8080".
+# Public address clients use. It appears in links and problem type URLs. Default http://<listen>.
 base_url = "https://kipu.example.internal"
 
 [database]
-# SQLite in WAL mode is the default for one node. The file must be writable by the service.
+# sqlite:///path/to/file.db, or a postgres:// address. Default: a SQLite file named kipu.db under
+# data_dir. SQLite in WAL mode is the default for one node. The file must be
+# writable by the service.
 url = "sqlite:///var/lib/kipu/kipu.db"
+# PostgreSQL instead: a postgres:// address with no password in it, and the password from
+# a variable or file. Use one or the other, not both.
+# url = "postgres://kipu@db.example.internal:5432/kipu?sslmode=verify-full"
+# Default: none. Read only with a postgres:// url.
+# password = "env:KIPU_DB_PASSWORD"
+# password = "file:/run/secrets/kipu-db-password"
+# A password is refused with SQLite, and an address that holds one is refused in any form.
+
+# Prometheus metrics on a second listener that answers only GET /metrics. The listener is off
+# unless this table is present. It does not sign anyone in, so bind it to loopback or to a
+# private network.
+# [metrics]
+# Address the metrics listener binds. Default 127.0.0.1:9090.
+# listen = "127.0.0.1:9090"
 
 [limits]
 # View-only repositories still serve text files up to this size, so a card renders. Default 256 KiB.
 view_only_text_bytes = 262144
-# Days a deleted repository can be restored before it may be removed for good.
+# Days a deleted repository can be restored before it may be removed for good. Default 30.
 soft_delete_days = 30
-# Refuse to accept bytes again after an administrator purged them.
+# Refuse to accept bytes again after an administrator purged them. Default true.
 refuse_purged_reupload = true
+
+# How long personal data is kept. What is past its time is deleted every hour.
+[retention]
+# Days a web sign-in lasts. When it runs out, the session and its browser name
+# are deleted, and the browser is signed out. Whole days from 1 to 365. Default 7.
+session_days = 7
+# Days audit events are kept. 0 keeps them for good. Otherwise whole days from 1 to 36500.
+# When events are removed, an audit.expire event records how many. Default 0.
+audit_days = 0
+
+# Links shown in the footer of every page and under the sign-in card. Each is optional.
+# Leave a line out to show no link. Every address must start with http:// or https://
+# and have a host name; a value with spaces or control characters is refused.
+[notices]
+# privacy_url = "https://kipu.example.internal/privacy"
+# terms_url = "https://kipu.example.internal/terms"
+# Where "Report content" goes: an email address such as abuse@example.internal,
+# or an http:// or https:// address.
+# abuse_contact = "abuse@example.internal"
 
 # Garbage collection. A run once a day looks for files and revisions that nothing uses any more.
 [gc]
@@ -47,8 +81,11 @@ automatic = false
 # Blob backends. The default backend is used unless a repository names another.
 # Blobs are written beneath `root` as {root}/blobs/blake3/... with temporary files in
 # {root}/tmp. No two backends, and no two Kipu servers, may share a location. Setting root to data_dir avoids a doubled "blobs/blobs" path.
+# With no [storage] table at all, one local backend named default is used, with data_dir as its root.
 [storage.default]
+# Required: local (a directory) or s3.
 kind = "local"
+# Required with kind = "local": the directory that holds blobs/ and tmp/.
 root = "/var/lib/kipu"
 
 # S3-compatible backend. Credentials come from an environment variable or a file,
@@ -75,15 +112,41 @@ root = "/var/lib/kipu"
 # Required: env:NAME for an environment variable, or file:/absolute/path.
 # credentials = "env:KIPU_ARCHIVE_S3"
 
-# planned: SMB backend.
+# A network share, mounted by the operating system. Kipu refuses to start when the database
+# lists files here and the folder is empty, because the share is then probably not mounted.
 # [storage.nas]
-# kind = "smb"
-# share = "//nas.example.internal/models"
-# credentials = "file:/run/secrets/kipu-nas"
+# kind = "local"
+# root = "/mnt/models/kipu"
+
+# Sign-in with an OpenID Connect service. Register {base_url}/login/oidc/callback there.
+# Off unless this table is present.
+# [oidc]
+# Required: the address the service calls itself by, compared exactly.
+# issuer = "https://id.example.org/realms/acme"
+# Required: the client identifier registered with the service.
+# client_id = "kipu"
+# Required: env:NAME for an environment variable, or file:/absolute/path.
+# client_secret = "file:/run/secrets/kipu-oidc"
+# Name on the sign-in button. Default "single sign-on".
+# name = "Acme SSO"
+# "existing" (default) lets in only people who linked their account; "create" makes accounts.
+# accounts = "existing"
+# Default ["openid", "profile", "email"].
+# scopes = ["openid", "profile", "email", "groups"]
+# The claim that lists a person's groups. A dot reaches into an object: "realm_access.roles".
+# Default: none, so no groups are read and the [oidc.groups] table has no effect.
+# groups_claim = "groups"
+# Minutes between two checks that people still have access, 1 to 720. Default 5.
+# check_minutes = 5
+# PEM file of a private certificate authority. Default: none.
+# ca_file = "/etc/kipu/id-ca.pem"
+# Teams by group, as "group" = "organization/team". Default: none.
+# [oidc.groups]
+# "ML people" = "acme/research"
 
 # Skips the first-run wizard for containers and CI. The keys mirror
-# the flags of `kipu admin bootstrap`. The password is read from a file and never
-# written inline. "admin" is a reserved namespace, so pick another handle.
+# the flags of `kipu admin bootstrap`. Both keys are required. The password is read from a
+# file and never written inline. "admin" is a reserved namespace, so pick another handle.
 # [bootstrap]
 # handle = "founder"
 # password_file = "/run/secrets/kipu-admin-password"

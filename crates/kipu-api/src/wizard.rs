@@ -6,7 +6,7 @@
 
 use kipu_web::components::{
     banner, checkbox_field, compose, form, hidden_input, page_title, select_field, submit_button,
-    text_field, BannerKind, ButtonVariant, CheckboxField, Field, SelectField,
+    text_field, BannerKind, ButtonVariant, CheckboxField, Field, SelectField, VISIBILITY_CHOICES,
 };
 use kipu_web::layout;
 use kipu_web::Markup;
@@ -123,8 +123,8 @@ fn choice_fields(errors: &[FieldError], values: Option<&SetupForm>) -> Vec<Marku
             id: "anonymous_access",
             label: "Allow anonymous access",
             name: "anonymous_access",
-            checked: values.is_some_and(|v| v.anonymous_access.is_some()),
-            hint: Some("Off by default. Tick the box to let visitors browse without signing in."),
+            checked: values.is_none_or(|v| v.anonymous_access.is_some()),
+            hint: Some("Visitors can browse public models without signing in. Untick the box to make everyone sign in first."),
         }),
         select_field(&SelectField {
             id: "org_creation",
@@ -139,14 +139,12 @@ fn choice_fields(errors: &[FieldError], values: Option<&SetupForm>) -> Vec<Marku
             id: "default_visibility",
             label: "Default visibility for new repositories",
             name: "default_visibility",
-            options: &[
-                ("private", "Private"),
-                ("internal", "Internal"),
-                ("gated", "Gated"),
-                ("view_only", "View-only"),
-                ("public", "Public"),
-            ],
-            selected: values.and_then(|v| v.default_visibility.as_deref()),
+            options: &VISIBILITY_CHOICES,
+            selected: Some(
+                values
+                    .and_then(|v| v.default_visibility.as_deref())
+                    .unwrap_or("private"),
+            ),
             hint: Some("Private is the default."),
             error: error_for("default_visibility"),
         }),
@@ -250,9 +248,9 @@ mod tests {
     }
 
     #[test]
-    fn defaults_are_admins_private_and_anonymous_off() {
+    fn defaults_are_admins_private_and_anonymous_on() {
         let html = page("t", "c", &[], BASE, None);
-        assert!(!html.contains("selected") && !html.contains("checked"));
+        assert!(html.contains("checked"));
         let first = |name: &str| {
             let select = html.find(&format!("name=\"{name}\"")).unwrap();
             let option = html[select..].find("<option value=\"").unwrap();
@@ -260,7 +258,17 @@ mod tests {
             html[start..].split('"').next().unwrap().to_owned()
         };
         assert_eq!(first("org_creation"), "admins");
-        assert_eq!(first("default_visibility"), "private");
+        assert!(html.contains("<option value=\"private\" selected>"));
+        assert!(!html.contains("gated"));
+    }
+
+    #[test]
+    fn an_unticked_box_stays_unticked_after_an_error() {
+        let form = SetupForm {
+            anonymous_access: None,
+            ..filled()
+        };
+        assert!(!page("t", "c", &[], BASE, Some(&form)).contains("checked"));
     }
 
     #[test]

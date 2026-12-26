@@ -6,8 +6,10 @@
 
 use kipu_core::names::normalize_namespace;
 use kipu_core::Visibility;
+use kipu_meta::PSEUDONYM_PREFIX;
 
 use crate::config::normalize_base_url;
+use crate::models::CREATABLE;
 use crate::setup::SetupAnswers;
 use crate::wizard::SetupForm;
 
@@ -20,13 +22,16 @@ pub const MAX_EMAIL_BYTES: usize = 254;
 
 const HANDLE_MESSAGE: &str = "Use 2 to 39 letters, digits or hyphens, starting with a letter \
      or digit. Reserved words such as admin are not available.";
+pub(crate) const PSEUDONYM_MESSAGE: &str =
+    "Handles that start with deleted-user- are kept for erased \
+     accounts. Choose another handle.";
 const EMAIL_MESSAGE: &str = "Enter an address with one @, such as admin@example.org.";
 const PASSWORD_MESSAGE: &str = "Use at least 12 characters, and at most 1024 bytes.";
 const MISMATCH_MESSAGE: &str = "The two passwords do not match.";
 const BASE_URL_MESSAGE: &str = "Use an http:// or https:// address with a host name.";
 const ANONYMOUS_MESSAGE: &str = "Leave empty for off, or tick the box to allow anonymous access.";
 const ORG_MESSAGE: &str = "Type admins or members.";
-const VISIBILITY_MESSAGE: &str = "Type one of public, view_only, internal, gated or private.";
+const VISIBILITY_MESSAGE: &str = "Choose public, view_only, internal or private.";
 
 /// One invalid form field and the message to show beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,9 +70,22 @@ impl OrgCreation {
     }
 }
 
-/// Validate and case-fold an administrator handle.
+/// Validate and case-fold an administrator handle. Handles that start with the pseudonym prefix
+/// of erased accounts are refused, so that nobody can take over an erased name.
 pub fn validate_handle(raw: &str) -> Result<String, FieldError> {
-    normalize_namespace(raw.trim()).map_err(|_| FieldError::new("handle", HANDLE_MESSAGE))
+    let handle =
+        normalize_namespace(raw.trim()).map_err(|_| FieldError::new("handle", HANDLE_MESSAGE))?;
+    if is_pseudonym_handle(&handle) {
+        return Err(FieldError::new("handle", PSEUDONYM_MESSAGE));
+    }
+    Ok(handle)
+}
+
+/// Whether a folded handle is in the range that erased accounts are given. Such a handle cannot
+/// be claimed by an account or an organization.
+#[must_use]
+pub fn is_pseudonym_handle(handle: &str) -> bool {
+    handle.starts_with(PSEUDONYM_PREFIX)
 }
 
 /// Check an email address: one `@`, text on both sides, no whitespace, at most 254 bytes.
@@ -80,7 +98,17 @@ pub fn validate_email(raw: &str) -> Result<String, FieldError> {
     }
 }
 
-fn is_plausible_email(email: &str) -> bool {
+/// Whether `text` can be shown on one line as it was typed: no control characters, and none of the
+/// characters that turn the direction of the text around, which can make a name read as another.
+#[must_use]
+pub(crate) fn is_plain_text(text: &str) -> bool {
+    let turns = |c: char| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    !text.chars().any(|c| c.is_control() || turns(c))
+}
+
+/// Whether `email` has one `@`, text on both sides, no whitespace and at most 254 bytes.
+#[must_use]
+pub(crate) fn is_plausible_email(email: &str) -> bool {
     email.len() <= MAX_EMAIL_BYTES
         && !email.contains(char::is_whitespace)
         && email.split_once('@').is_some_and(|(local, domain)| {
@@ -136,13 +164,16 @@ pub fn parse_org_creation(raw: Option<&str>) -> Result<OrgCreation, FieldError> 
     }
 }
 
-/// Default visibility: blank is `private`, anything else must name a visibility level.
+/// Default visibility: blank is `private`, anything else must name a level that a model can be
+/// created with.
 pub fn parse_visibility(raw: Option<&str>) -> Result<Visibility, FieldError> {
     match raw.map(str::trim).unwrap_or_default() {
         "" => Ok(Visibility::Private),
         text => text
             .parse::<Visibility>()
-            .map_err(|_| FieldError::new("default_visibility", VISIBILITY_MESSAGE)),
+            .ok()
+            .filter(|level| CREATABLE.contains(level))
+            .ok_or_else(|| FieldError::new("default_visibility", VISIBILITY_MESSAGE)),
     }
 }
 
@@ -307,6 +338,7 @@ mod tests {
             Ok(Visibility::ViewOnly)
         );
         assert!(parse_visibility(Some("view-only")).is_err());
+        assert!(parse_visibility(Some("gated")).is_err());
     }
 
     #[test]

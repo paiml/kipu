@@ -4,10 +4,14 @@
 use clap::Args;
 use kipu_core::wire_jobs::JobRequest;
 
+use crate::remote::{self, RepoRef};
+
 /// Job kind of garbage collection.
 const GC_KIND: &str = "gc";
 /// Job kind of the integrity check.
 const FSCK_KIND: &str = "fsck";
+/// Job kind of moving a model to another storage backend.
+const MOVE_KIND: &str = "move";
 
 /// Arguments of `gc`.
 #[derive(Debug, Args)]
@@ -47,6 +51,29 @@ impl FsckArgs {
             kind: FSCK_KIND.to_owned(),
             storage: self.storage.clone(),
             quick: self.quick,
+            ..JobRequest::default()
+        }
+    }
+}
+
+/// Arguments of `model move`.
+#[derive(Debug, Args)]
+pub(crate) struct MoveArgs {
+    /// Model to move, as namespace/name.
+    #[arg(value_name = "NS/NAME", value_parser = remote::parse_repo)]
+    pub(crate) repo: RepoRef,
+    /// Storage backend that is to hold its files.
+    #[arg(long, value_name = "NAME")]
+    pub(crate) to: String,
+}
+
+impl MoveArgs {
+    /// The request that starts this move.
+    pub(crate) fn request(&self) -> JobRequest {
+        JobRequest {
+            kind: MOVE_KIND.to_owned(),
+            model: Some(self.repo.to_string()),
+            to: Some(self.to.clone()),
             ..JobRequest::default()
         }
     }

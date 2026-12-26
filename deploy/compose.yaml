@@ -1,0 +1,119 @@
+# SPDX-License-Identifier: Apache-2.0
+# Kipu with PostgreSQL and Caddy. Only Caddy publishes ports. Kipu and PostgreSQL sit on an
+# internal network with no route out, and Caddy terminates TLS in front of Kipu.
+#
+# Secrets: before the first `docker compose up`, make these two files, each holding one line.
+# They are read from ./secrets next to this file, or from the directory named by KIPU_SECRETS_DIR.
+# Kipu runs as UID 65532, and compose gives the file the owner it has on the host, so the files
+# must be readable by that UID: `sudo chown 65532:65532` and mode 0400. The PostgreSQL image reads
+# its file as root before it drops privileges. Keep the files out of version control.
+#   secrets/kipu-db-password     the password of the PostgreSQL role kipu
+#   secrets/kipu-admin-password  the password of the first administrator, read at first start
+#
+# Configuration: deploy/kipu.compose.toml, which holds base_url. Edit it before the first start.
+#
+# Variables, set in the environment or in a .env file next to this file:
+#   KIPU_SITE        the address Caddy serves, for example kipu.example.internal. It must match
+#                    base_url in kipu.compose.toml. Use http://localhost:80 for a plain-HTTP test
+#                    without certificates.
+#   KIPU_HTTP_PORT   host port for plain HTTP, default 80
+#   KIPU_HTTPS_PORT  host port for HTTPS, default 443
+#   KIPU_IMAGE       image name for the Kipu service, default kipu:local (built from ..)
+#
+# Start:  docker compose -f deploy/compose.yaml up -d --build
+# Check:  docker compose -f deploy/compose.yaml ps
+
+name: kipu
+
+services:
+  postgres:
+    image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: kipu
+      POSTGRES_DB: kipu
+      POSTGRES_PASSWORD_FILE: /run/secrets/kipu-db-password
+    secrets:
+      - kipu-db-password
+    volumes:
+      # PostgreSQL 18 keeps its data in a version subdirectory of this path.
+      - postgres-data:/var/lib/postgresql
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kipu -d kipu"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+    security_opt:
+      - no-new-privileges:true
+
+  kipu:
+    build:
+      context: ..
+    image: ${KIPU_IMAGE:-kipu:local}
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    user: "65532:65532"
+    configs:
+      - source: kipu-config
+        target: /etc/kipu/kipu.toml
+    secrets:
+      - kipu-db-password
+      - kipu-admin-password
+    volumes:
+      - kipu-data:/data
+    networks:
+      - backend
+    # Kipu writes its database and blobs to /data, and temporary files to /tmp. Nothing else
+    # in the container is writable.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  caddy:
+    image: caddy:2.10-alpine@sha256:4c6e91c6ed0e2fa03efd5b44747b625fec79bc9cd06ac5235a779726618e530d
+    restart: unless-stopped
+    depends_on:
+      - kipu
+    environment:
+      KIPU_SITE: ${KIPU_SITE:?set KIPU_SITE to the host name Caddy serves}
+    ports:
+      - "${KIPU_HTTP_PORT:-80}:80"
+      - "${KIPU_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - edge
+      - backend
+    security_opt:
+      - no-new-privileges:true
+
+configs:
+  kipu-config:
+    file: ./kipu.compose.toml
+
+secrets:
+  kipu-db-password:
+    file: ${KIPU_SECRETS_DIR:-./secrets}/kipu-db-password
+  kipu-admin-password:
+    file: ${KIPU_SECRETS_DIR:-./secrets}/kipu-admin-password
+
+volumes:
+  postgres-data:
+  kipu-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  edge: {}
+  backend:
+    internal: true

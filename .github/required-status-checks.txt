@@ -1,0 +1,3 @@
+# Status checks that the ruleset of `main` requires. `pmat comply check` reads this file, because
+# it cannot read rulesets. Change it together with the ruleset.
+gate

@@ -8,6 +8,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use kipu_web::pages;
 
+use crate::compat::{is_hf_path, HfError};
 use crate::http::{html_response, wants_json};
 use crate::problem::{Problem, ProblemKind};
 use crate::state::AppState;
@@ -39,6 +40,9 @@ pub fn is_open(method: &str, path: &str) -> bool {
 
 /// The 503 answer while locked: a problem for API and non-HTML clients, otherwise the page.
 fn locked_response(state: &AppState, path: &str, headers: &HeaderMap) -> Response {
+    if is_hf_path(path) {
+        return HfError::setup_required().into_response();
+    }
     if wants_json(path, headers) {
         let problem = Problem::new(
             &state.config.server.base_url,

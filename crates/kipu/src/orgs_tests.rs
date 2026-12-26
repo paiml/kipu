@@ -62,6 +62,7 @@ fn org_info(role: Option<&str>, display: Option<&str>) -> OrgInfo {
         description: None,
         website: Some("https://acme.example.internal".to_owned()),
         role: role.map(str::to_owned),
+        require_signatures: false,
         created_at: "2026-01-01T00:00:00Z".to_owned(),
     }
 }

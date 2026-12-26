@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# Caddy in front of Kipu, used by deploy/compose.yaml. KIPU_SITE is the address Caddy serves.
+# For a public host name Caddy obtains and renews the certificate itself, with no setup here.
+#
+# Uploads and downloads pass through without being held. Caddy sets no limit on the size of a
+# request body, so Kipu's own limits are the ones that apply.
+{$KIPU_SITE:localhost} {
+	reverse_proxy kipu:8080 {
+		# Request bodies stream to Kipu as they arrive. Nothing is kept back to fill a buffer.
+		request_buffers 0
+		# Send each response chunk as soon as it is written.
+		flush_interval -1
+		transport http {
+			dial_timeout 10s
+			# Zero: a long upload or download is not cut off by an idle timer.
+			read_timeout 0
+			write_timeout 0
+		}
+	}
+}

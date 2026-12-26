@@ -24,6 +24,9 @@ pub enum CoreError {
     /// A manifest was malformed or not in canonical form.
     #[error("manifest not canonical: {0}")]
     ManifestNotCanonical(String),
+    /// A key was not in a form that is accepted.
+    #[error("{0}")]
+    InvalidKey(&'static str),
     /// The writer produced bytes that the reader refuses.
     #[error("manifest does not read back: {0}")]
     ManifestNotReadBack(String),

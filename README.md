@@ -28,11 +28,17 @@ Kipu runs as one Rust binary. The control plane (accounts, permissions, manifest
 **Pre-alpha.** What works today:
 
 - First-run setup, sign-in, personal API tokens, account settings, and an administration area (totals, users and roles, audit log).
+- Sign-in with an OpenID Connect service, with teams that follow its groups. Removing somebody there, or suspending them here, deletes their sessions and API tokens.
 - Hosting models: create one in the browser or with `kipu model create`, push a directory with `kipu push` (resumable, multi-part, content-addressed), pull it with `kipu pull`, and read its card, files, history and revisions in the browser. Files can also be added, and the model card edited, in the browser.
 - Organizations with members, invitations and teams, and roles on single models for accounts and teams, in the browser or with `kipu org`, `kipu team` and `kipu model access`.
 - Branches and tags, visibility levels (including View-only), soft delete with restore, purging a file's bytes, garbage collection of unused files and an integrity check of the stored ones.
-- Browsing and searching models, with a sidebar of categories, libraries, licenses and owners.
-- Blobs on a local path or in an S3-compatible bucket, chosen per model. SMB storage, single sign-on and PostgreSQL are not built yet.
+- Browsing and searching models by name and by the words of their cards, in the browser or with `kipu ls`, with a sidebar of categories, libraries, licenses and owners.
+- Signed revisions with registered Ed25519 keys, which an organization can require, provenance on the model page, and the header of `.apr` files.
+- A download of everything stored about an account, its erasure, retention periods, and links to your privacy notice and terms.
+- Downloads with the Hugging Face tools: `HF_ENDPOINT=https://{your server}/hf` makes `hf download`, `huggingface_hub` and `transformers` read from Kipu, with a Kipu API token as `HF_TOKEN`.
+- Blobs on a local path or in an S3-compatible bucket, chosen per model. A model can be moved to another backend later.
+- SQLite or PostgreSQL for the metadata, with backup and restore on either.
+- Operations: a password reset on the server host, `kipu healthcheck` and `/healthz`, optional Prometheus metrics on their own listener, a release archive, a container image with a health check, a systemd unit, and a compose stack with PostgreSQL and Caddy in front.
 
 ## Try it
 
@@ -80,7 +86,9 @@ Install pmat once with `cargo install pmat --locked`. [CONTRIBUTING.md](CONTRIBU
 docker build -t kipu .
 ```
 
-The image is multi-stage and based on distroless `cc-debian12:nonroot`; CI builds it and checks that it answers `/healthz`. The [Dockerfile](Dockerfile) documents the expected configuration mount.
+The image is multi-stage and based on distroless `cc-debian12:nonroot`; CI builds it and checks that it answers `/healthz`. Its health check is `kipu healthcheck`. The [Dockerfile](Dockerfile) documents the expected configuration mount.
+
+`deploy/compose.yaml` runs Kipu with PostgreSQL 18, and Caddy in front for TLS. `make package` writes a release archive to `dist/`. The [operator guide](docs/operator-guide.md) covers both.
 
 ## License
 

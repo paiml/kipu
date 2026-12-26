@@ -18,6 +18,7 @@ use crate::auth::Auth;
 use crate::models::api_principal;
 use crate::problem::ProblemKind;
 use crate::repo_auth::{api_problem, authorize, record_audit, store_failed};
+use crate::signatures;
 use crate::state::AppState;
 
 const TAG_PREFIX: &str = "refs/tags/";
@@ -76,6 +77,7 @@ async fn make_tag(
             BAD_TAG_DETAIL,
         ));
     }
+    check_tag_policy(state, &repo, request).await?;
     let now = timestamp::now_rfc3339();
     let created = state
         .meta
@@ -106,6 +108,27 @@ async fn make_tag(
         revision: request.revision,
         updated_at: now,
     })
+}
+
+/// A tag is refused when the organization requires signed revisions and the revision is not
+/// verified now. A revision that does not exist is reported as missing, as before.
+async fn check_tag_policy(
+    state: &AppState,
+    repo: &kipu_meta::Repo,
+    request: &CreateRefRequest,
+) -> Result<(), Response> {
+    let record = state
+        .meta
+        .get_revision(repo.id, request.revision)
+        .await
+        .map_err(|err| store_failed(state, "reading a revision", &err))?
+        .ok_or_else(|| api_problem(state, ProblemKind::NotFound, NO_REVISION_DETAIL))?;
+    let verified = signatures::is_verified(state, repo, request.revision, record.author)
+        .await
+        .map_err(|err| store_failed(state, "checking signatures", &err))?;
+    signatures::require_for_ref(state, repo, &request.name, verified)
+        .await
+        .map_err(|reject| reject.into_api(state))
 }
 
 /// The action that deleting a reference of `kind` needs; `None` for an unknown kind.

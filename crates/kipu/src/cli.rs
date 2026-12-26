@@ -9,7 +9,9 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use kipu_api::operator::MAX_TOKEN_DAYS;
 use tracing_subscriber::EnvFilter;
 
-use crate::cli_jobs::{FsckArgs, GcArgs};
+use crate::cli_data::{BackupArgs, MigrateDbArgs, RestoreArgs};
+use crate::cli_jobs::{FsckArgs, GcArgs, MoveArgs};
+use crate::cli_keys::{KeyCommand, SignArgs};
 use crate::cli_lifecycle::{ModelLifecycle, PurgeArgs, TagCommand};
 use crate::cli_orgs::{AccessCommand, OrgCommand, TeamCommand};
 use crate::remote::{self, RepoRef, Target, DEFAULT_BRANCH};
@@ -81,6 +83,27 @@ pub(crate) enum Command {
     Gc(GcArgs),
     /// Check the stored files against the database.
     Fsck(FsckArgs),
+    /// Write a backup of the database. Runs on the server's host and may run while it serves.
+    Backup(BackupArgs),
+    /// Restore a backup into an empty database.
+    Restore(RestoreArgs),
+    /// Apply pending database migrations, or with --check only list them.
+    MigrateDb(MigrateDbArgs),
+    /// Create, register, list and revoke signing keys.
+    #[command(subcommand)]
+    Key(KeyCommand),
+    /// Sign a stored revision with the key in a file.
+    Sign(SignArgs),
+    /// Check that a running server answers on /healthz. Exits 0 on 200, otherwise 1 with one line.
+    Healthcheck {
+        /// Base address of the server, as http or https. Without it, the listen address of the
+        /// configuration is asked.
+        #[arg(long, value_name = "URL")]
+        url: Option<String>,
+        /// Configuration file, as for `serve`.
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
 }
 
 /// Administration commands.
@@ -117,6 +140,23 @@ pub(crate) enum AdminCommand {
             value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_TOKEN_DAYS))
         )]
         days: u32,
+        /// Configuration file, as for `serve`.
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+    },
+    /// Set the password of an account from a file, end its sessions and say what happened to its
+    /// API tokens. Works on the database directly and may run while the server runs.
+    ResetPassword {
+        /// Handle of the account.
+        #[arg(long, value_name = "HANDLE")]
+        handle: String,
+        /// File whose first line is the new password, readable only by its owner. `-` reads
+        /// standard input. The password is never given on the command line.
+        #[arg(long, value_name = "PATH")]
+        password_file: PathBuf,
+        /// Also delete the API tokens of the account. Without it they are kept.
+        #[arg(long)]
+        revoke_tokens: bool,
         /// Configuration file, as for `serve`.
         #[arg(long, value_name = "PATH")]
         config: Option<PathBuf>,
@@ -186,6 +226,8 @@ pub(crate) enum ModelCommand {
     /// Who may act on a repository: accounts and teams with a role.
     #[command(subcommand)]
     Access(AccessCommand),
+    /// Move the files of a model to another storage backend.
+    Move(MoveArgs),
 }
 
 /// Visibility keywords accepted by `model create` and `model visibility`.
@@ -233,6 +275,13 @@ pub(crate) struct PushArgs {
         default_value = "Update from kipu push"
     )]
     pub(crate) message: String,
+    /// Private key file that signs the new revision. The key must be registered for the model.
+    #[arg(long, value_name = "FILE", env = "KIPU_SIGN_KEY")]
+    pub(crate) sign_key: Option<PathBuf>,
+    /// JSON file that says how the model was made. It is stored in the revision and shown on the
+    /// model page.
+    #[arg(long, value_name = "FILE")]
+    pub(crate) provenance: Option<PathBuf>,
 }
 
 /// Arguments of `pull`.
@@ -249,12 +298,65 @@ pub(crate) struct PullArgs {
     pub(crate) force: bool,
 }
 
-/// Arguments of `ls`.
+/// Arguments of `ls`. Without a model name the models are listed, and the filters, the sort and
+/// the limit apply to that listing. With a name the files of a revision are listed, and none of
+/// those options may be given.
 #[derive(Debug, Args)]
 pub(crate) struct LsArgs {
     /// Repository and optional revision. Without it, the models are listed.
-    #[arg(value_name = "NS/NAME[@REV]", value_parser = remote::parse_target)]
+    #[arg(
+        value_name = "NS/NAME[@REV]",
+        value_parser = remote::parse_target,
+        conflicts_with_all = ["search", "task", "library", "license", "owner", "sort", "limit"],
+    )]
     pub(crate) target: Option<Target>,
+    /// Find models whose name, tags or card contain this text.
+    #[arg(long, value_name = "TEXT")]
+    pub(crate) search: Option<String>,
+    /// List models that carry this task or tag.
+    #[arg(long, value_name = "TASK")]
+    pub(crate) task: Option<String>,
+    /// List models written for this library.
+    #[arg(long, value_name = "LIBRARY")]
+    pub(crate) library: Option<String>,
+    /// List models with this license.
+    #[arg(long, value_name = "LICENSE")]
+    pub(crate) license: Option<String>,
+    /// List models of this namespace.
+    #[arg(long, value_name = "NS")]
+    pub(crate) owner: Option<String>,
+    /// Order of the models.
+    #[arg(long, value_name = "ORDER", value_enum)]
+    pub(crate) sort: Option<SortArg>,
+    /// Most models to show, counted over all pages.
+    #[arg(
+        long,
+        value_name = "COUNT",
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    pub(crate) limit: Option<u32>,
+}
+
+/// Orders accepted by `ls --sort`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum SortArg {
+    /// By namespace and name.
+    Name,
+    /// Most recently updated first.
+    Updated,
+    /// Largest first.
+    Size,
+}
+
+impl SortArg {
+    /// The keyword the server takes for this order.
+    pub(crate) fn keyword(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Updated => "updated",
+            Self::Size => "size",
+        }
+    }
 }
 
 /// Arguments of `log`.
@@ -283,18 +385,10 @@ pub(crate) async fn run() -> Result<()> {
     let Cli { global, command } = Cli::parse();
     match command {
         Command::Serve { config } => crate::commands::serve(config.as_deref()).await,
-        Command::Admin(AdminCommand::Bootstrap {
-            handle,
-            password_file,
-            config,
-        }) => crate::commands::bootstrap(config.as_deref(), &handle, &password_file).await,
-        Command::Admin(AdminCommand::Token {
-            handle,
-            name,
-            scopes,
-            days,
-            config,
-        }) => crate::commands::admin_token(config.as_deref(), &handle, &name, &scopes, days).await,
+        Command::Admin(admin) => run_admin(admin).await,
+        Command::Healthcheck { url, config } => {
+            crate::commands_admin::healthcheck(config.as_deref(), url.as_deref()).await
+        }
         Command::Version => {
             crate::commands::version();
             Ok(())
@@ -303,6 +397,43 @@ pub(crate) async fn run() -> Result<()> {
         Command::Smoke(args) => crate::commands::smoke(&global, args).await,
         Command::Gc(args) => crate::commands_jobs::gc(&global, args).await,
         Command::Fsck(args) => crate::commands_jobs::fsck(&global, args).await,
+        Command::Backup(args) => crate::commands_data::backup(args).await,
+        Command::Restore(args) => crate::commands_data::restore(args).await,
+        Command::MigrateDb(args) => crate::commands_data::migrate_db(args).await,
+        Command::Key(command) => crate::commands_keys::key(&global, command).await,
+        Command::Sign(args) => crate::commands_keys::sign(&global, args).await,
+    }
+}
+
+/// Run one administration command.
+async fn run_admin(command: AdminCommand) -> Result<()> {
+    match command {
+        AdminCommand::Bootstrap {
+            handle,
+            password_file,
+            config,
+        } => crate::commands::bootstrap(config.as_deref(), &handle, &password_file).await,
+        AdminCommand::Token {
+            handle,
+            name,
+            scopes,
+            days,
+            config,
+        } => crate::commands::admin_token(config.as_deref(), &handle, &name, &scopes, days).await,
+        AdminCommand::ResetPassword {
+            handle,
+            password_file,
+            revoke_tokens,
+            config,
+        } => {
+            crate::commands_admin::reset_password_command(
+                config.as_deref(),
+                &handle,
+                &password_file,
+                revoke_tokens,
+            )
+            .await
+        }
     }
 }
 
@@ -362,6 +493,79 @@ mod tests {
     fn unknown_commands_are_rejected() {
         assert!(parse(&["push"]).is_err());
         assert!(parse(&["admin", "reset-password", "ada"]).is_err());
+    }
+
+    #[test]
+    fn reset_password_needs_a_handle_and_a_password_file() {
+        let Command::Admin(AdminCommand::ResetPassword {
+            handle,
+            password_file,
+            revoke_tokens,
+            config,
+        }) = parse(&[
+            "admin",
+            "reset-password",
+            "--handle",
+            "ada",
+            "--password-file",
+            "-",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("expected admin reset-password");
+        };
+        assert_eq!(handle, "ada");
+        assert_eq!(password_file, PathBuf::from("-"));
+        assert!(!revoke_tokens && config.is_none());
+        assert!(parse(&["admin", "reset-password", "--handle", "ada"]).is_err());
+        assert!(parse(&["admin", "reset-password", "--password-file", "/pw"]).is_err());
+    }
+
+    #[test]
+    fn reset_password_takes_the_revoke_flag_and_no_password_argument() {
+        let Command::Admin(AdminCommand::ResetPassword { revoke_tokens, .. }) = parse(&[
+            "admin",
+            "reset-password",
+            "--handle",
+            "ada",
+            "--password-file",
+            "/pw",
+            "--revoke-tokens",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("expected admin reset-password");
+        };
+        assert!(revoke_tokens);
+        assert!(parse(&[
+            "admin",
+            "reset-password",
+            "--handle",
+            "ada",
+            "--password-file",
+            "/pw",
+            "--password",
+            "x",
+        ])
+        .is_err());
+    }
+
+    #[test]
+    fn healthcheck_takes_an_optional_url_and_config() {
+        let Command::Healthcheck { url, config } = parse(&["healthcheck"]).unwrap().command else {
+            panic!("expected healthcheck");
+        };
+        assert!(url.is_none() && config.is_none());
+        let Command::Healthcheck { url, .. } =
+            parse(&["healthcheck", "--url", "http://127.0.0.1:8080"])
+                .unwrap()
+                .command
+        else {
+            panic!("expected healthcheck");
+        };
+        assert_eq!(url.as_deref(), Some("http://127.0.0.1:8080"));
     }
 
     #[test]

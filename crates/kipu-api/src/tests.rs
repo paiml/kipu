@@ -154,6 +154,7 @@ async fn submit_setup(fx: &Fixture, csrf: &str, handle: &str, password: &str) ->
         ("email", "ada@example.org"),
         ("password", password),
         ("password_confirm", password),
+        ("anonymous_access", "on"),
     ];
     send(&fx.app, post_form("/setup", Some(csrf), &fields)).await
 }
@@ -575,11 +576,11 @@ async fn completed_setup_settings_are_stored() {
     complete_setup(&fx, "ada", PASSWORD).await;
     let meta = fx.state.meta.as_ref();
     assert_eq!(
-        meta.get_setting("anonymous_access")
+        meta.get_setting("anonymous_browsing")
             .await
             .unwrap()
             .as_deref(),
-        Some("false")
+        Some("on")
     );
     assert_eq!(
         meta.get_setting("org_creation").await.unwrap().as_deref(),

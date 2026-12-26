@@ -380,6 +380,18 @@ async fn reject_response(post: &Post<'_>, is_new: bool, reject: Reject) -> Respo
             }]);
             refused(post, is_new, problems).await
         }
+        ProblemKind::SignatureRequired => {
+            let message = shown_message(post.message, is_new);
+            let editor = Editor {
+                draft: post.draft,
+                is_new,
+                message: &message,
+                notice: Some(reject.detail.as_str()),
+                problems: &[],
+                preview: None,
+            };
+            editor_response(ctx, StatusCode::FORBIDDEN, &editor).await
+        }
         kind => respond_problem(ctx.state, ctx.uri.path(), ctx.headers, kind, &reject.detail),
     }
 }

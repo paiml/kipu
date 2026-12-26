@@ -2,13 +2,14 @@
 //! Tests of the maintenance pages.
 
 use kipu_core::wire_jobs::{
-    FileTotals, FsckProblem, FsckReport, FsckStorage, GcReport, GcStorage, JobInfo, JobReport,
-    JobRequest,
+    FileTotals, FsckProblem, FsckReport, FsckStorage, GcReport, GcStorage, JobInfo, JobProgress,
+    JobReport, JobRequest, MoveReport,
 };
 
 use super::*;
 use crate::admin::tests::{admin, ESCAPED, PAYLOAD};
 use crate::layout::assert_document_rules;
+use crate::models::human_size;
 
 /// Reads as `3.4 GB`: the decimal is truncated, so this is just above 3.4 GiB.
 const BYTES_3_4_GB: u64 = 3_650_722_202;
@@ -19,6 +20,8 @@ fn request(kind: &str, confirm: bool, quick: bool) -> JobRequest {
         confirm,
         storage: None,
         quick,
+        model: None,
+        to: None,
     }
 }
 
@@ -32,6 +35,7 @@ fn run(id: u64, state: &str, request: JobRequest, report: Option<JobReport>) -> 
         started_at: "2026-12-16T11:09:08Z".to_owned(),
         finished_at,
         report,
+        progress: None,
     }
 }
 
@@ -538,4 +542,125 @@ fn everything_a_person_typed_or_a_backend_said_is_escaped() {
         "raw payload in the list"
     );
     assert!(listed.contains(ESCAPED));
+}
+
+/// A finished move of `ada/bert` to `archive` with twelve copied files.
+fn move_report_complete() -> MoveReport {
+    MoveReport {
+        model: "ada/bert".to_owned(),
+        from: "default".to_owned(),
+        to: "archive".to_owned(),
+        copied: FileTotals {
+            files: 12,
+            bytes: BYTES_3_4_GB,
+        },
+        present: FileTotals::default(),
+        error: None,
+    }
+}
+
+fn move_report_stayed() -> MoveReport {
+    MoveReport {
+        error: Some("The model could not be copied. It stays where it was.".to_owned()),
+        copied: FileTotals {
+            files: 3,
+            bytes: 10,
+        },
+        ..move_report_complete()
+    }
+}
+
+fn move_job(id: u64, state: &str, report: Option<MoveReport>) -> JobInfo {
+    let mut request = request("move", false, false);
+    request.model = Some("ada/bert".to_owned());
+    request.to = Some("archive".to_owned());
+    run(id, state, request, report.map(JobReport::Move))
+}
+
+fn running_move(done: FileTotals, total: FileTotals) -> JobInfo {
+    let mut job = move_job(8, "running", None);
+    job.progress = Some(JobProgress { done, total });
+    job
+}
+
+#[test]
+fn a_move_is_labelled_move_and_its_mode_names_the_model_and_backend() {
+    let job = move_job(7, "succeeded", Some(move_report_complete()));
+    let listed = page(std::slice::from_ref(&job), &[]);
+    assert!(
+        listed.contains("<td>Move</td>"),
+        "kind label in the runs table"
+    );
+    let out = job_html(&job);
+    assert!(out.contains("Moves ada/bert to archive"));
+    assert!(out.contains("Moved ada/bert to archive, 12 files, 3.4 GB"));
+}
+
+#[test]
+fn a_move_that_stayed_says_so_in_the_runs_table() {
+    let job = move_job(7, "failed", Some(move_report_stayed()));
+    let listed = page(std::slice::from_ref(&job), &[]);
+    assert!(listed.contains("ada/bert stays on default"));
+}
+
+#[test]
+fn a_running_move_shows_its_progress_bar_and_its_numbers_in_words() {
+    let done = FileTotals {
+        files: 7,
+        bytes: 1_288_490_188,
+    };
+    let total = FileTotals {
+        files: 12,
+        bytes: BYTES_3_4_GB,
+    };
+    let out = job_html(&running_move(done, total));
+    assert!(out.contains("<progress max=\"12\" value=\"7\""));
+    let text = format!(
+        "7 of 12 files, {} of {}",
+        human_size(done.bytes),
+        human_size(total.bytes)
+    );
+    assert!(out.contains(&text), "progress text in: {out}");
+}
+
+#[test]
+fn a_move_with_zero_totals_has_an_empty_bar_and_no_division() {
+    let out = job_html(&running_move(FileTotals::default(), FileTotals::default()));
+    assert!(out.contains("<progress max=\"1\" value=\"0\""));
+    assert!(out.contains("0 of 0 files, 0 B of 0 B"));
+    assert!(!out.contains("NaN") && !out.contains("Infinity"));
+}
+
+#[test]
+fn a_move_report_names_the_backend_and_leaves_the_old_files_to_collection() {
+    let out = job_html(&move_job(7, "succeeded", Some(move_report_complete())));
+    assert!(out.contains("ada/bert moved to archive."));
+    assert!(out.contains("Garbage collection removes them later."));
+    assert!(out.contains("The old files on default were not removed."));
+}
+
+#[test]
+fn a_move_that_stayed_is_a_critical_banner_with_its_sentence() {
+    let out = job_html(&move_job(7, "failed", Some(move_report_stayed())));
+    assert!(out.contains("banner"));
+    assert!(out.contains("The model could not be copied. It stays where it was."));
+    assert!(out.contains("The model stays on default and keeps working there."));
+}
+
+#[test]
+fn a_move_names_a_hostile_model_escaped_everywhere() {
+    let mut report = move_report_complete();
+    report.model = PAYLOAD.to_owned();
+    report.to = PAYLOAD.to_owned();
+    let mut job = move_job(9, "succeeded", Some(report));
+    job.request.model = Some(PAYLOAD.to_owned());
+    job.request.to = Some(PAYLOAD.to_owned());
+    let out = job_html(&job);
+    assert!(!out.contains("<script>alert(1)"), "raw payload");
+    assert!(out.contains(ESCAPED));
+    let listed = page(std::slice::from_ref(&job), &[]);
+    assert!(
+        !listed.contains("<script>alert(1)"),
+        "raw payload in the list"
+    );
 }

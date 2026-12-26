@@ -15,11 +15,33 @@ use crate::state::AppState;
 /// or SIGTERM.
 pub async fn serve(config: Config) -> Result<(), ServeError> {
     let listen = config.server.listen;
+    let scrape_listener = match config.metrics {
+        Some(addr) => Some(TcpListener::bind(addr).await?),
+        None => None,
+    };
     let state = AppState::open(config).await?;
     let listener = TcpListener::bind(listen).await?;
     tracing::info!(address = %listener.local_addr()?, "kipu is listening");
+    let scraper = scrape_listener.map(|scrape| spawn_scrape(scrape, state.clone()));
     tokio::spawn(crate::maintenance::run_daily(state.clone()));
-    serve_on(listener, state, shutdown_signal()).await
+    tokio::spawn(crate::oidc_checks::run(state.clone()));
+    let indexing = state.clone();
+    tokio::spawn(async move { crate::model_index::catch_up(&indexing).await });
+    let result = serve_on(listener, state, shutdown_signal()).await;
+    if let Some(task) = scraper {
+        task.abort();
+    }
+    result
+}
+
+/// Serve the Prometheus endpoint on its own listener, in the background. A failure is logged,
+/// because the main listener keeps running without it.
+fn spawn_scrape(listener: TcpListener, state: AppState) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        if let Err(err) = crate::metrics::serve(listener, state).await {
+            tracing::error!(error = %err, "the metrics listener stopped");
+        }
+    })
 }
 
 /// Serve `state` on an already-bound `listener` until `shutdown` completes, then finish the

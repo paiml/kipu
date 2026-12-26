@@ -5,6 +5,8 @@
 use super::*;
 use crate::models::models_tests::{assert_model_rules, header, viewer, ESCAPED, PAYLOAD};
 use crate::models::ModelHeader;
+use crate::trust::trust_tests::{bare_apr, empty_provenance};
+use crate::trust::ProvenanceView;
 
 /// A card with the given state and no warnings.
 fn card(state: CardState) -> CardView<'static> {
@@ -18,6 +20,9 @@ fn card(state: CardState) -> CardView<'static> {
 /// A metadata panel with nothing in it.
 fn empty_meta() -> MetaPanel<'static> {
     MetaPanel {
+        signature: None,
+        provenance: None,
+        apr: &[],
         license: None,
         license_name: None,
         license_link: None,
@@ -495,4 +500,42 @@ fn a_missing_card_on_a_pinned_revision_offers_no_create_button() {
     };
     let out = page(&pinned, &card(CardState::Missing), &empty_meta());
     assert!(!out.contains("Create a model card"), "{out}");
+}
+
+#[test]
+fn rail_shows_the_signature_state_as_text_and_unsigned_by_default() {
+    let out = page(&header(), &card(CardState::Rendered), &empty_meta());
+    assert!(
+        out.contains("<h2 class=\"rail-title\">Signature</h2>"),
+        "{out}"
+    );
+    assert!(out.contains("<span>Unsigned</span>"), "{out}");
+    let signed = MetaPanel {
+        signature: Some(kipu_core::signing::SignatureState::Verified),
+        ..empty_meta()
+    };
+    let out = page(&header(), &card(CardState::Rendered), &signed);
+    assert!(out.contains("<span>Verified</span>"), "{out}");
+}
+
+#[test]
+fn rail_shows_provenance_and_apr_panels_only_when_present() {
+    let empty = page(&header(), &card(CardState::Rendered), &empty_meta());
+    assert!(!empty.contains("Provenance"), "{empty}");
+    assert!(!empty.contains("APR files"), "{empty}");
+    let provenance = ProvenanceView {
+        builder: Some(PAYLOAD),
+        ..empty_provenance()
+    };
+    let apr = [bare_apr("weights.apr")];
+    let meta = MetaPanel {
+        provenance: Some(&provenance),
+        apr: &apr,
+        ..empty_meta()
+    };
+    let out = page(&header(), &card(CardState::Rendered), &meta);
+    assert!(out.contains("Provenance"), "{out}");
+    assert!(out.contains("APR files"), "{out}");
+    assert!(out.contains("weights.apr"), "{out}");
+    assert!(!out.contains(PAYLOAD), "{out}");
 }

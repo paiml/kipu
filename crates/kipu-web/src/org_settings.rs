@@ -26,48 +26,52 @@ pub enum OrgSection {
     Members,
     /// Teams and their members.
     Teams,
+    /// Signing keys of the organization. Only owners see this tab.
+    Keys,
     /// Profile, policy and deletion. Only owners see this tab.
     Settings,
 }
 
-/// The tab row shared by every organization page. Settings is offered only when `is_owner`.
+/// The tab row shared by every organization page. The signing keys and settings tabs are offered
+/// only when `is_owner`.
 #[must_use]
 pub fn org_tabs(handle: &str, active: OrgSection, is_owner: bool) -> Markup {
     let base = encode_segment(handle);
-    let models = format!("/models/{base}");
-    let members = format!("/orgs/{base}/members");
-    let teams = format!("/orgs/{base}/teams");
-    let settings = format!("/orgs/{base}/settings");
-    let mut items = vec![
-        Tab {
-            label: "Models",
-            href: &models,
-            count: None,
-        },
-        Tab {
-            label: "Members",
-            href: &members,
-            count: None,
-        },
-        Tab {
-            label: "Teams",
-            href: &teams,
-            count: None,
-        },
+    let paths = [
+        (OrgSection::Models, "Models", format!("/models/{base}")),
+        (
+            OrgSection::Members,
+            "Members",
+            format!("/orgs/{base}/members"),
+        ),
+        (OrgSection::Teams, "Teams", format!("/orgs/{base}/teams")),
+        (
+            OrgSection::Keys,
+            "Signing keys",
+            format!("/orgs/{base}/keys"),
+        ),
+        (
+            OrgSection::Settings,
+            "Settings",
+            format!("/orgs/{base}/settings"),
+        ),
     ];
-    if is_owner {
-        items.push(Tab {
-            label: "Settings",
-            href: &settings,
+    let visible: Vec<&(OrgSection, &str, String)> = paths
+        .iter()
+        .filter(|entry| is_owner || !matches!(entry.0, OrgSection::Keys | OrgSection::Settings))
+        .collect();
+    let index = visible
+        .iter()
+        .position(|entry| entry.0 == active)
+        .unwrap_or(0);
+    let items: Vec<Tab<'_>> = visible
+        .iter()
+        .map(|entry| Tab {
+            label: entry.1,
+            href: entry.2.as_str(),
             count: None,
-        });
-    }
-    let index = match active {
-        OrgSection::Models => 0,
-        OrgSection::Members => 1,
-        OrgSection::Teams => 2,
-        OrgSection::Settings => 3,
-    };
+        })
+        .collect();
     tabs("Organization", &items, index)
 }
 
@@ -92,6 +96,8 @@ pub struct OrgSettingsForm<'a> {
     pub members_visibility: &'a str,
     /// Whether plain members may create repositories.
     pub allow_member_repo_create: bool,
+    /// Whether the default branch and new tags take only signed revisions.
+    pub require_signatures: bool,
     /// A confirmation line, such as "Profile saved."
     pub notice: Option<&'a str>,
     /// An error for the form as a whole.
@@ -167,6 +173,13 @@ fn profile_form(org: &OrgHeader<'_>, form: &OrgSettingsForm<'_>) -> Markup {
                 name: "allow_member_repo_create",
                 checked: form.allow_member_repo_create,
                 hint: Some("Otherwise only maintainers and owners can create them."),
+            }))
+            (checkbox_field(&CheckboxField {
+                id: "require_signatures",
+                label: "Require signatures on the default branch",
+                name: "require_signatures",
+                checked: form.require_signatures,
+                hint: Some("The default branch and new tags take only revisions with a verified signature. Nobody is exempt, owners included."),
             }))
             div class="form-actions" {
                 (submit_button(ButtonVariant::Primary, "Save settings"))

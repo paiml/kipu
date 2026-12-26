@@ -20,6 +20,9 @@ use crate::icons;
 use crate::layout::Viewer;
 use crate::models::human_size;
 
+#[path = "job_move.rs"]
+mod job_move;
+
 #[cfg(test)]
 #[path = "jobs_tests.rs"]
 mod jobs_tests;
@@ -63,6 +66,9 @@ pub fn job_page(viewer: &Viewer<'_>, job: &JobInfo) -> Markup {
         p { a href="/admin/jobs" { "All runs" } }
         (box_panel(&format!("Run {}", job.id), &job_facts(job)))
         (job_notice(job))
+        @if let Some(progress) = &job.progress {
+            (job_move::progress_panel(progress))
+        }
         (job_report(job))
     };
     admin_page(viewer, AdminTab::Jobs, &format!("Run {}", job.id), &body)
@@ -257,6 +263,7 @@ fn job_report(job: &JobInfo) -> Markup {
         Some(JobReport::Error(message)) => banner(BannerKind::Critical, message),
         Some(JobReport::Gc(report)) => gc_report(report),
         Some(JobReport::Fsck(report)) => fsck_report(report),
+        Some(JobReport::Move(report)) => job_move::move_report(report),
     }
 }
 
@@ -279,7 +286,7 @@ fn gc_report(report: &GcReport) -> Markup {
     }
 }
 
-fn stat_grid(tiles: &[(&str, String)]) -> Markup {
+pub(crate) fn stat_grid(tiles: &[(&str, String)]) -> Markup {
     html! {
         ul class="stat-grid" {
             @for (label, value) in tiles {
@@ -492,6 +499,7 @@ fn kind_label(request: &JobRequest) -> &'static str {
         ("gc", false) => "Look for unused files",
         ("fsck", _) if request.quick => "Quick integrity check",
         ("fsck", _) => "Integrity check",
+        ("move", _) => "Move",
         _ => "Unknown job",
     }
 }
@@ -500,6 +508,7 @@ fn mode_text(request: &JobRequest) -> String {
     match (request.kind.as_str(), request.confirm, request.quick) {
         ("gc", true, _) => "Removes what is due".to_owned(),
         ("gc", false, _) => "Looks only. Nothing is changed.".to_owned(),
+        ("move", _, _) => job_move::move_mode_text(request),
         (_, _, true) => "Compares names and sizes only".to_owned(),
         _ => match &request.storage {
             Some(name) => format!("Reads every file on {name}"),
@@ -513,6 +522,7 @@ fn summary(job: &JobInfo) -> String {
     match &job.report {
         Some(JobReport::Gc(report)) => gc_summary(report),
         Some(JobReport::Fsck(report)) => fsck_summary(report),
+        Some(JobReport::Move(report)) => job_move::move_summary(report),
         Some(JobReport::Error(message)) => message.clone(),
         None if job.state == "running" => "In progress".to_owned(),
         None => "No report".to_owned(),
@@ -546,7 +556,7 @@ fn damaged_count(storage: &FsckStorage) -> u64 {
     storage.missing + storage.wrong_size + storage.corrupt + storage.unreadable
 }
 
-fn sum_totals(totals: impl Iterator<Item = FileTotals>) -> FileTotals {
+pub(crate) fn sum_totals(totals: impl Iterator<Item = FileTotals>) -> FileTotals {
     totals.fold(FileTotals::default(), |mut sum, next| {
         sum.files += next.files;
         sum.bytes += next.bytes;
@@ -555,11 +565,11 @@ fn sum_totals(totals: impl Iterator<Item = FileTotals>) -> FileTotals {
 }
 
 /// `12 files, 3.4 GB`.
-fn totals_text(totals: FileTotals) -> String {
+pub(crate) fn totals_text(totals: FileTotals) -> String {
     format!("{}, {}", files_text(totals.files), human_size(totals.bytes))
 }
 
-fn files_text(count: u64) -> String {
+pub(crate) fn files_text(count: u64) -> String {
     format!("{count} {}", plural(count, "file", "files"))
 }
 

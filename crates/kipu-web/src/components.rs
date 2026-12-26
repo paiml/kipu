@@ -15,6 +15,14 @@ pub const VISIBILITIES: [Visibility; 5] = [
     Visibility::Private,
 ];
 
+/// Visibility levels a model can be given in a form, as `(keyword, label)` pairs.
+pub const VISIBILITY_CHOICES: [(&str, &str); 4] = [
+    ("public", "Public"),
+    ("view_only", "View-only"),
+    ("internal", "Internal"),
+    ("private", "Private"),
+];
+
 /// Class, label and icon of a visibility level.
 fn visibility_parts(visibility: Visibility) -> (&'static str, &'static str, Markup) {
     match visibility {

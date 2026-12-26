@@ -67,3 +67,10 @@ path = "fuzz_targets/fuzz_card.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "fuzz_apr"
+path = "fuzz_targets/fuzz_apr.rs"
+test = false
+doc = false
+bench = false

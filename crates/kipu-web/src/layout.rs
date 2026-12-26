@@ -5,6 +5,7 @@ use maud::{html, Markup, PreEscaped, DOCTYPE};
 
 use crate::components::hidden_input;
 use crate::icons;
+use crate::notices::{notice_links, sign_in_service};
 
 /// The signed-in person whose account controls appear in the header.
 #[derive(Debug, Clone, Copy)]
@@ -135,6 +136,11 @@ fn account_menu(viewer: &Viewer<'_>) -> Markup {
                     li { a href="/settings/profile" { "Account" } }
                     li { a href="/settings/tokens" { "Settings" } }
                     li { a href="/settings/deleted" { "Deleted models" } }
+                    li { a href="/settings/privacy" { "Your data" } }
+                    li { a href="/settings/keys" { "Signing keys" } }
+                    @if sign_in_service().is_some() {
+                        li { a href="/settings/identity" { "Linked sign-in" } }
+                    }
                     li { a href="/orgs" { "Organizations" } }
                     @if viewer.instance_admin {
                         li { a href="/admin" { "Administration" } }
@@ -210,12 +216,14 @@ pub fn logo(stem: &str, size: u32) -> Markup {
     }
 }
 
-/// Footer with the product line only; the interface makes no third-party requests.
+/// Footer with the product line and the operator's notice links; the interface makes no
+/// third-party requests. The links are empty unless the page runs inside a notices scope.
 fn site_footer() -> Markup {
     html! {
         footer class="site-footer" {
             div class="container" {
                 p { "Kipu, a self-hosted model registry." }
+                (notice_links())
             }
         }
     }
@@ -394,6 +402,7 @@ mod tests {
         assert!(menu.contains("<a href=\"/settings/profile\">Account</a>"));
         assert!(menu.contains("<a href=\"/settings/tokens\">Settings</a>"));
         assert!(menu.contains("<a href=\"/settings/deleted\">Deleted models</a>"));
+        assert!(menu.contains("<a href=\"/settings/keys\">Signing keys</a>"));
         assert!(menu.contains("<a href=\"/orgs\">Organizations</a>"));
         assert!(menu.contains("<form method=\"post\" action=\"/logout\""));
         assert!(menu.contains("name=\"csrf\" value=\"csrf-abc\""));
@@ -468,5 +477,58 @@ mod tests {
         assert!(!out.contains("<header") && !out.contains("<nav") && !out.contains("<footer"));
         assert!(!out.contains("landing.js") && !out.contains("<canvas"));
         assert_bare_document_rules(&out);
+    }
+
+    #[test]
+    fn account_menu_links_to_the_personal_data_page() {
+        let viewer = member();
+        let out = page_for(Some(&viewer), "Models", html! {}).into_string();
+        assert!(out.contains("<a href=\"/settings/privacy\">Your data</a>"));
+    }
+
+    #[test]
+    fn account_menu_has_no_linked_sign_in_entry_without_a_service() {
+        let viewer = member();
+        let out = page_for(Some(&viewer), "Models", html! {}).into_string();
+        assert!(!out.contains("Linked sign-in"));
+        assert!(!out.contains("/settings/identity"));
+    }
+
+    #[tokio::test]
+    async fn account_menu_links_linked_sign_in_only_when_configured() {
+        use crate::notices::{with_notices, SiteNotices};
+        use std::sync::Arc;
+        let notices = SiteNotices {
+            sign_in_service: Some("Acme SSO".to_owned()),
+            ..SiteNotices::default()
+        };
+        let viewer = member();
+        let inside = with_notices(Arc::new(notices), async {
+            page_for(Some(&viewer), "Models", html! {}).into_string()
+        })
+        .await;
+        assert!(inside.contains("<a href=\"/settings/identity\">Linked sign-in</a>"));
+        let outside = page_for(Some(&viewer), "Models", html! {}).into_string();
+        assert!(!outside.contains("Linked sign-in"));
+    }
+
+    #[tokio::test]
+    async fn footer_shows_notice_links_inside_a_scope_only() {
+        use crate::notices::{with_notices, SiteNotices};
+        use std::sync::Arc;
+        let notices = SiteNotices {
+            privacy_url: Some("https://example.org/privacy".to_owned()),
+            ..SiteNotices::default()
+        };
+        let inside = with_notices(Arc::new(notices), async {
+            page("Models", html! {}).into_string()
+        })
+        .await;
+        assert!(inside.starts_with("<!DOCTYPE html>"));
+        let footer = inside.split("<footer").nth(1).expect("footer");
+        assert!(footer.contains("aria-label=\"Notices\""));
+        assert!(footer.contains("href=\"https://example.org/privacy\""));
+        let outside = page("Models", html! {}).into_string();
+        assert!(!outside.contains("aria-label=\"Notices\""));
     }
 }

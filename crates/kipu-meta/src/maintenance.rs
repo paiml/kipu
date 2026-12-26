@@ -8,7 +8,7 @@
 //! marked with the time it was first found unused, and may be removed once the mark is old enough.
 
 use async_trait::async_trait;
-use kipu_core::{CoreError, Digest};
+use kipu_core::{CoreError, Digest, EntityId};
 
 use crate::{BlobRecord, Result};
 
@@ -19,6 +19,8 @@ pub enum JobKind {
     Gc,
     /// Integrity check.
     Fsck,
+    /// Move a repository to another storage backend.
+    Move,
 }
 
 impl JobKind {
@@ -28,6 +30,7 @@ impl JobKind {
         match self {
             Self::Gc => "gc",
             Self::Fsck => "fsck",
+            Self::Move => "move",
         }
     }
 }
@@ -39,6 +42,7 @@ impl std::str::FromStr for JobKind {
         match s {
             "gc" => Ok(Self::Gc),
             "fsck" => Ok(Self::Fsck),
+            "move" => Ok(Self::Move),
             _ => Err(CoreError::UnknownValue(s.to_owned())),
         }
     }
@@ -103,6 +107,19 @@ pub struct Job {
     pub finished_at: Option<String>,
     /// What it found and did, as JSON text; `None` until it ends, and after an interruption.
     pub result: Option<String>,
+    /// How far a running job got, as JSON text, when it says so.
+    pub progress: Option<String>,
+}
+
+/// What [`MaintenanceStore::switch_backend`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendSwitch {
+    /// The repository is bound to the new backend.
+    Switched,
+    /// Refused: this many of its files are not on the new backend. Nothing changed.
+    Missing(u64),
+    /// The repository does not exist or is not bound to the expected backend. Nothing changed.
+    NotBound,
 }
 
 /// Unreachable revisions, split by whether their grace period is over.
@@ -144,6 +161,19 @@ pub trait MaintenanceStore: Send + Sync {
     async fn get_job(&self, id: u64) -> Result<Option<Job>>;
     /// Runs, newest first.
     async fn list_jobs(&self, limit: u32) -> Result<Vec<Job>>;
+    /// Say how far a running job got. False when it is not running.
+    async fn set_job_progress(&self, id: u64, progress: &str) -> Result<bool>;
+    /// The present blobs that the revisions of a repository list, once each, ordered by digest.
+    async fn repo_blobs(&self, repo_id: EntityId) -> Result<Vec<BlobRecord>>;
+    /// Bind a repository from backend `from` to backend `to`, in one write transaction that first
+    /// checks that every present blob its revisions list is located on `to`. Its open upload
+    /// sessions are aborted, because their bytes would arrive on the old backend.
+    async fn switch_backend(
+        &self,
+        repo_id: EntityId,
+        from: &str,
+        to: &str,
+    ) -> Result<BackendSwitch>;
     /// The newest run of one kind.
     async fn latest_job(&self, kind: JobKind) -> Result<Option<Job>>;
 

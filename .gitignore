@@ -5,6 +5,9 @@
 *.db-wal
 .pmat/
 lcov.info
+/dist/
+/deploy/secrets/
+/deploy/.env
 # Private development material: planning, specs, decision records, agent notes, scratch.
 /.dev/
 /tmp/

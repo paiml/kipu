@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Model repositories over JSON: creating, getting and listing them, their references, and
-//! `whoami`. Creation is shared with the browser form in `new_model`.
+//! `whoami`. Creation is shared with the browser form in `new_model_pages`.
 
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
@@ -11,15 +11,21 @@ use kipu_core::access::Action;
 use kipu_core::org_access::{role_allows, OrgAction};
 use kipu_core::wire::{CreateModelRequest, ModelList, ModelSummary, RefInfo, RefsResponse, WhoAmI};
 use kipu_core::{names, Digest, RepoRole, Visibility};
-use kipu_meta::{MetaError, NewRepo, Repo, Subject};
+use kipu_meta::{
+    FoundModel, MetaError, ModelFilter, ModelSort, ModelStart, NewRepo, Repo, Subject,
+};
 use serde::Deserialize;
 
 use crate::api_json::ApiJson;
+use crate::audience::audience_of;
 use crate::auth::{Auth, Principal};
+use crate::catalog::Filters;
 use crate::config::DEFAULT_STORAGE;
+use crate::instance_access::default_visibility;
 use crate::problem::{Problem, ProblemKind};
 use crate::repo_auth::{
-    actor_of, api_problem, authorize, grant_of, owns_namespace, token_permits, Refusal,
+    actor_of, api_problem, authorize, grant_of, owns_namespace, store_failed, token_permits,
+    Refusal,
 };
 use crate::settings::audit;
 use crate::state::AppState;
@@ -28,7 +34,7 @@ use crate::state::AppState;
 const DEFAULT_LIMIT: u32 = 50;
 const MAX_LIMIT: u32 = 200;
 /// Visibilities a repository can be created with.
-const CREATABLE: [Visibility; 4] = [
+pub(crate) const CREATABLE: [Visibility; 4] = [
     Visibility::Public,
     Visibility::ViewOnly,
     Visibility::Internal,
@@ -63,10 +69,7 @@ pub(crate) enum CreateFailure {
 }
 
 /// Parse a visibility keyword; `gated` cannot be chosen yet.
-pub(crate) fn parse_visibility(text: Option<&str>) -> Result<Visibility, CreateFailure> {
-    let Some(text) = text else {
-        return Ok(Visibility::Private);
-    };
+pub(crate) fn parse_visibility(text: &str) -> Result<Visibility, CreateFailure> {
     text.parse::<Visibility>()
         .ok()
         .filter(|v| CREATABLE.contains(v))
@@ -74,6 +77,22 @@ pub(crate) fn parse_visibility(text: Option<&str>) -> Result<Visibility, CreateF
             field: "visibility",
             message: "Choose public, view_only, internal or private.".to_owned(),
         })
+}
+
+/// The visibility named in a request, or the default of the instance.
+async fn visibility_choice(
+    state: &AppState,
+    requested: Option<&str>,
+) -> Result<Visibility, CreateFailure> {
+    match requested {
+        Some(text) => parse_visibility(text),
+        None => default_visibility(state.meta.as_ref())
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, "reading the default visibility failed");
+                CreateFailure::Internal
+            }),
+    }
 }
 
 /// Create a repository for `principal` and record it in the audit log.
@@ -95,7 +114,7 @@ pub(crate) async fn create_repo_for(
         field: "name",
         message: err.to_string(),
     })?;
-    let visibility = parse_visibility(visibility)?;
+    let visibility = visibility_choice(state, visibility).await?;
     let storage = storage_choice(state, storage)?;
     let repo = insert_repo(state, &namespace, name, visibility, storage).await?;
     grant_to_creator(state, principal, &repo).await?;
@@ -315,6 +334,8 @@ pub(crate) async fn summary_of(state: &AppState, repo: &Repo) -> ModelSummary {
         visibility: repo.visibility.as_str().to_owned(),
         default_branch: repo.default_branch.clone(),
         head: default_head(state, repo).await,
+        bytes: None,
+        updated_at: None,
     }
 }
 
@@ -365,99 +386,217 @@ async fn refs(
     }
 }
 
-/// Query of `GET /api/v1/models`.
+/// Query of `GET /api/v1/models`. The aliases are the names the sidebar and the CLI use.
 #[derive(Debug, Deserialize)]
-struct ListQuery {
-    limit: Option<u32>,
-    cursor: Option<String>,
+pub(crate) struct ListQuery {
+    /// Search text.
+    pub(crate) q: Option<String>,
+    /// A task or tag.
+    #[serde(alias = "task", alias = "tag")]
+    pub(crate) category: Option<String>,
+    /// A library name.
+    pub(crate) library: Option<String>,
+    /// A license.
+    pub(crate) license: Option<String>,
+    /// The namespace of the models.
+    #[serde(alias = "owner")]
+    pub(crate) namespace: Option<String>,
+    /// `name`, `updated` or `size`.
+    pub(crate) sort: Option<String>,
+    /// Models per page.
+    pub(crate) limit: Option<u32>,
+    /// The cursor that the previous page gave.
+    pub(crate) cursor: Option<String>,
+    /// Values that must all be on the model; not a parameter of this listing.
+    #[serde(skip)]
+    pub(crate) tags: Vec<String>,
 }
 
-/// `GET /api/v1/models`: the repositories the caller may see, a page at a time.
+/// What a listing request asks for, checked before the store is asked anything.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ListPlan {
+    filter: ModelFilter,
+    sort: ModelSort,
+    start: ModelStart,
+    limit: u32,
+}
+
+/// Largest offset that a cursor may carry; no list is that long.
+const MAX_OFFSET: u64 = 1 << 40;
+const SORT_DETAIL: &str = "Choose sort name, updated or size.";
+const CURSOR_DETAIL: &str = "The cursor does not belong to this list. Start again without it.";
+
+/// A parameter that is sent but empty counts as absent.
+fn present(value: Option<&str>) -> Option<&str> {
+    value.filter(|text| !text.is_empty())
+}
+
+fn parse_sort(text: Option<&str>) -> Option<ModelSort> {
+    match text {
+        None | Some("name") => Some(ModelSort::Name),
+        Some("updated") => Some(ModelSort::Updated),
+        Some("size") => Some(ModelSort::Size),
+        Some(_) => None,
+    }
+}
+
+/// The keyword that names `sort` in the parameter and in the cursor.
+fn sort_keyword(sort: ModelSort) -> &'static str {
+    match sort {
+        ModelSort::Name => "name",
+        ModelSort::Updated => "updated",
+        ModelSort::Size => "size",
+    }
+}
+
+/// Where a listing starts. A `name` cursor is `namespace/name`; the other orders use
+/// `updated:N` or `size:N`, where `N` is the offset. Anything else is refused.
+fn start_of(sort: ModelSort, cursor: Option<&str>) -> Option<ModelStart> {
+    let Some(cursor) = cursor else {
+        return Some(ModelStart::Skip(0));
+    };
+    if sort == ModelSort::Name {
+        let (namespace, name) = cursor.split_once('/')?;
+        if namespace.is_empty() || name.is_empty() {
+            return None;
+        }
+        return Some(ModelStart::After(namespace.to_owned(), name.to_owned()));
+    }
+    let (keyword, offset) = cursor.split_once(':')?;
+    if keyword != sort_keyword(sort) {
+        return None;
+    }
+    let offset: u64 = offset.parse().ok()?;
+    (offset <= MAX_OFFSET).then_some(ModelStart::Skip(offset))
+}
+
+/// The filters of a listing, cleaned the same way as the Models view.
+fn model_filter(query: &ListQuery) -> ModelFilter {
+    let cleaned = Filters {
+        q: query.q.clone(),
+        category: query.category.clone(),
+        library: query.library.clone(),
+        license: query.license.clone(),
+        owner: query.namespace.clone(),
+    }
+    .cleaned();
+    ModelFilter {
+        text: cleaned.query().to_owned(),
+        category: cleaned.category,
+        library: cleaned.library,
+        license: cleaned.license,
+        owner: cleaned.owner,
+        tags: query.tags.clone(),
+    }
+}
+
+/// Check the parameters of a listing request. The error is the sentence shown to the caller.
+pub(crate) fn plan_of(query: &ListQuery) -> Result<ListPlan, &'static str> {
+    let sort = parse_sort(present(query.sort.as_deref())).ok_or(SORT_DETAIL)?;
+    let start = start_of(sort, present(query.cursor.as_deref())).ok_or(CURSOR_DETAIL)?;
+    Ok(ListPlan {
+        filter: model_filter(query),
+        sort,
+        start,
+        limit: query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT),
+    })
+}
+
+/// `GET /api/v1/models`: the repositories the caller may see, filtered, sorted and a page at a time.
 async fn list_models(
     State(state): State<AppState>,
     Extension(auth): Extension<Auth>,
     Query(query): Query<ListQuery>,
 ) -> Response {
-    let limit = query.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
-    let cursor = query.cursor.as_deref().and_then(|c| c.split_once('/'));
-    match visible_repos(&state, &auth, cursor, limit as usize + 1).await {
-        Ok(repos) => Json(list_of(&state, repos, limit as usize).await).into_response(),
-        Err(refusal) => refusal.into_api(&state),
+    let plan = match plan_of(&query) {
+        Ok(plan) => plan,
+        Err(detail) => return api_problem(&state, ProblemKind::InvalidRequest, detail),
+    };
+    match list_page(&state, &auth, &plan).await {
+        Ok(list) => Json(list).into_response(),
+        Err(err) => store_failed(&state, "listing models", &err),
     }
 }
 
-async fn list_of(state: &AppState, mut repos: Vec<Repo>, limit: usize) -> ModelList {
-    let next_cursor = (repos.len() > limit).then(|| {
-        repos.truncate(limit);
-        repos
-            .last()
-            .map(|r| format!("{}/{}", r.namespace, r.name))
-            .unwrap_or_default()
-    });
-    let mut models = Vec::with_capacity(repos.len());
-    for repo in &repos {
-        models.push(summary_of(state, repo).await);
-    }
-    ModelList {
+/// One page of the models that `auth` may see, as `plan` asks.
+pub(crate) async fn list_page(
+    state: &AppState,
+    auth: &Auth,
+    plan: &ListPlan,
+) -> Result<ModelList, MetaError> {
+    let Some(audience) = audience_of(auth) else {
+        return Ok(ModelList {
+            models: Vec::new(),
+            next_cursor: None,
+            total: Some(0),
+        });
+    };
+    let page = state
+        .meta
+        .find_models(
+            &audience,
+            &plan.filter,
+            plan.sort,
+            plan.start.clone(),
+            plan.limit + 1,
+        )
+        .await?;
+    let limit = plan.limit as usize;
+    let more = page.models.len() > limit;
+    let mut found = page.models;
+    found.truncate(limit);
+    let next_cursor = if more {
+        next_cursor_of(plan, &found)
+    } else {
+        None
+    };
+    let models = summaries_seen_by(state, auth, found).await;
+    Ok(ModelList {
         models,
         next_cursor,
+        total: Some(page.total),
+    })
+}
+
+/// The cursor that continues after `shown`, the page that `plan` asked for.
+fn next_cursor_of(plan: &ListPlan, shown: &[FoundModel]) -> Option<String> {
+    match (plan.sort, &plan.start) {
+        (ModelSort::Updated | ModelSort::Size, ModelStart::Skip(offset)) => Some(format!(
+            "{}:{}",
+            sort_keyword(plan.sort),
+            offset + u64::from(plan.limit)
+        )),
+        _ => shown
+            .last()
+            .map(|model| format!("{}/{}", model.repo.namespace, model.repo.name)),
     }
 }
 
-/// Up to `want` active repositories after `cursor` that the caller may see the card of.
-pub(crate) async fn visible_repos(
+/// The summaries of the found models, each checked again against the card rule. The store applies
+/// the same rule, so a model that fails the check is a defect and is logged and left out.
+async fn summaries_seen_by(
     state: &AppState,
     auth: &Auth,
-    cursor: Option<(&str, &str)>,
-    want: usize,
-) -> Result<Vec<Repo>, Refusal> {
-    visible_repos_matching(state, auth, cursor, want, "").await
-}
-
-/// Like [`visible_repos`], keeping only repositories whose `namespace/name` contains `needle`,
-/// compared without regard to case. An empty `needle` keeps every repository.
-pub(crate) async fn visible_repos_matching(
-    state: &AppState,
-    auth: &Auth,
-    cursor: Option<(&str, &str)>,
-    want: usize,
-    needle: &str,
-) -> Result<Vec<Repo>, Refusal> {
-    let needle = needle.to_lowercase();
-    let mut found: Vec<Repo> = Vec::new();
-    let mut after = cursor.map(|(a, b)| (a.to_owned(), b.to_owned()));
-    loop {
-        let batch = state
-            .meta
-            .list_repos(after.as_ref().map(|(a, b)| (a.as_str(), b.as_str())), 200)
-            .await
-            .map_err(|err| {
-                tracing::error!(error = %err, "listing repositories failed");
-                Refusal::internal()
-            })?;
-        let Some(last) = batch.last() else {
-            return Ok(found);
-        };
-        after = Some((last.namespace.clone(), last.name.clone()));
-        let exhausted = batch.len() < 200;
-        found.extend(
-            batch
-                .into_iter()
-                .filter(|repo| can_see(auth, repo) && matches_name(repo, &needle)),
-        );
-        if found.len() >= want || exhausted {
-            found.truncate(want);
-            return Ok(found);
+    found: Vec<FoundModel>,
+) -> Vec<ModelSummary> {
+    let mut models = Vec::with_capacity(found.len());
+    for model in found {
+        if !can_see(auth, &model.repo) {
+            tracing::error!(
+                namespace = %model.repo.namespace,
+                name = %model.repo.name,
+                "a listed model was hidden from the caller by the rule of the card"
+            );
+            continue;
         }
+        let mut summary = summary_of(state, &model.repo).await;
+        if let Some(head) = model.head {
+            summary.updated_at = Some(head.updated_at);
+            summary.bytes = Some(head.bytes);
+        }
+        models.push(summary);
     }
-}
-
-/// Whether `needle`, already lower-cased, occurs in the repository's `namespace/name`.
-fn matches_name(repo: &Repo, needle: &str) -> bool {
-    needle.is_empty()
-        || format!("{}/{}", repo.namespace, repo.name)
-            .to_lowercase()
-            .contains(needle)
+    models
 }
 
 /// Whether the caller may see the listing entry of `repo`.

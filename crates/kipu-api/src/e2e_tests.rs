@@ -6,7 +6,7 @@
 use std::fs;
 use std::path::Path;
 
-use kipu_client::{Client, ClientConfig, ClientError, PullOptions, PushOptions};
+use kipu_client::{Client, ClientConfig, ClientError, PullOptions, PullReport, PushOptions};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 
@@ -24,12 +24,9 @@ struct Live {
     client: Client,
 }
 
-/// Start the server on a free port and return a client with a write token.
-async fn live() -> Live {
-    let fx = fixture().await;
-    complete_setup(&fx, "ada", PASSWORD).await;
-    let id = account_id(&fx, "ada").await;
-    let token = make_token(&fx, &id.to_string(), &["models:write"], FAR_FUTURE).await;
+/// Serve `fx` on a free port and return a client that signs in with `token`. The cache directory
+/// is returned and must outlive the client.
+pub(crate) async fn client_for(fx: &Fixture, token: &str) -> (Client, TempDir) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(crate::serve_on(
@@ -40,10 +37,31 @@ async fn live() -> Live {
     let cache = TempDir::new().unwrap();
     let client = Client::new(ClientConfig {
         endpoint,
-        token: Some(token),
+        token: Some(token.to_owned()),
         cache_dir: cache.path().to_path_buf(),
     })
     .unwrap();
+    (client, cache)
+}
+
+/// Pull `main` of `ada/demo` into a new directory.
+pub(crate) async fn pull_demo(client: &Client) -> (PullReport, TempDir) {
+    let checkout = TempDir::new().unwrap();
+    let options = PullOptions::default();
+    let pulled = client
+        .pull("ada", "demo", "main", checkout.path(), &options)
+        .await
+        .unwrap();
+    (pulled, checkout)
+}
+
+/// A server and a client with a write token.
+async fn live() -> Live {
+    let fx = fixture().await;
+    complete_setup(&fx, "ada", PASSWORD).await;
+    let id = account_id(&fx, "ada").await;
+    let token = make_token(&fx, &id.to_string(), &["models:write"], FAR_FUTURE).await;
+    let (client, cache) = client_for(&fx, &token).await;
     Live {
         _fx: fx,
         _cache: cache,
@@ -89,17 +107,7 @@ async fn push_then_pull_returns_the_same_bytes_in_two_parts() {
         .unwrap();
     assert_eq!(pushed.files, 4);
     assert_eq!(pushed.uploaded_files, 4, "an empty file is one empty part");
-    let checkout = TempDir::new().unwrap();
-    let pulled = client
-        .pull(
-            "ada",
-            "demo",
-            "main",
-            checkout.path(),
-            &PullOptions::default(),
-        )
-        .await
-        .unwrap();
+    let (pulled, checkout) = pull_demo(client).await;
     assert_eq!(pulled.revision, pushed.revision);
     assert_eq!(pulled.files, 4);
     for name in ["README.md", "sub/config.json", "empty.txt", "weights.bin"] {

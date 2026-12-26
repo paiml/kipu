@@ -16,6 +16,9 @@ pub struct OrgInfo {
     pub website: Option<String>,
     /// The caller's role, `null` when they are not a member.
     pub role: Option<String>,
+    /// Whether default branches and tags take only signed revisions.
+    #[serde(default)]
+    pub require_signatures: bool,
     /// RFC 3339 UTC timestamp.
     pub created_at: String,
 }
@@ -66,6 +69,10 @@ pub struct UpdateOrgRequest {
     /// Whether plain members may create repositories.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_member_repo_create: Option<bool>,
+    /// Whether default branches and tags take only revisions signed by a key of the author or of
+    /// the organization.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub require_signatures: Option<bool>,
 }
 
 /// One member of an organization or a team. `role` is `null` for a team.

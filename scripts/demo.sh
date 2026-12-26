@@ -20,7 +20,7 @@ password="demo passphrase 123"
 cargo build -q -p kipu
 bin="$PWD/target/debug/kipu"
 
-rm -rf "$demo"
+rm -rf "${demo:?}"
 mkdir -p "$demo/seed"
 cat >"$demo/kipu.toml" <<TOML
 data_dir = "$demo/data"

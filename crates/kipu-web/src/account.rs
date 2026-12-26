@@ -10,7 +10,9 @@ use crate::components::{
     Field, SelectField,
 };
 use crate::icons;
+use crate::identity::{external_sign_in_button, no_password_note};
 use crate::layout::{logo, page_bare, page_for, Viewer};
+use crate::notices::{notice_links, sign_in_service};
 
 /// Every scope a personal access token can carry, in the order the form lists them.
 pub const TOKEN_SCOPES: [&str; 6] = [
@@ -51,6 +53,9 @@ pub struct LoginForm<'a> {
     pub csrf: &'a str,
     /// Path to return to after signing in, sent as a hidden field when present.
     pub next: Option<&'a str>,
+    /// Name of the external sign-in service, when one is configured. It adds a button below the
+    /// form that starts a sign-in with that service.
+    pub external: Option<&'a str>,
 }
 
 /// The profile fields of an account, as they are now.
@@ -62,10 +67,12 @@ pub struct AccountView<'a> {
     pub display_name: &'a str,
     /// Contact address.
     pub email: &'a str,
+    /// Whether the account has a password. Without one the password form is not offered.
+    pub has_password: bool,
 }
 
 /// Outcome of the last form submit on a page: an optional success message and field errors.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct FormNotice<'a> {
     /// Message shown in a success banner.
     pub success: Option<&'a str>,
@@ -134,8 +141,12 @@ pub fn login_page(form: &LoginForm<'_>) -> Markup {
                         (text_field(&password))
                         button type="submit" class="btn btn-primary glass-submit" { "Log in" }
                     }
+                    @if let Some(name) = form.external {
+                        (external_sign_in_button(form.next, name))
+                    }
                     p class="glass-foot" { a href="/models" { "Browse models without logging in" } }
                 }
+                (notice_links())
             }
         },
     )
@@ -155,9 +166,18 @@ pub fn account_page(
             (page_title("Account"))
             (notice_banners(notice, &ACCOUNT_FIELDS))
             (box_panel("Profile", &profile_form(viewer, account, notice)))
-            (box_panel("Password", &password_form(viewer, notice)))
+            (box_panel("Password", &password_panel(viewer, account, notice)))
+            (box_panel("Your data", &data_panel()))
         },
     )
+}
+
+/// Link to the personal data page, where the account is downloaded or erased.
+fn data_panel() -> Markup {
+    html! {
+        p { "See what this registry stores about you, download a copy, or delete your account." }
+        p { a href="/settings/privacy" { "Your data" } }
+    }
 }
 
 /// Profile form: the handle as read-only text, then the display name and email.
@@ -198,6 +218,19 @@ fn handle_field(handle: &str) -> Markup {
                 aria-describedby="handle-hint";
             p class="field-hint" id="handle-hint" { "Read-only. Your handle identifies your account." }
         }
+    }
+}
+
+/// The password panel: the form, or for an account without a password, a note on how it signs in.
+fn password_panel(
+    viewer: &Viewer<'_>,
+    account: &AccountView<'_>,
+    notice: &FormNotice<'_>,
+) -> Markup {
+    if account.has_password {
+        password_form(viewer, notice)
+    } else {
+        no_password_note(sign_in_service().as_deref())
     }
 }
 
@@ -493,7 +526,7 @@ fn joined(items: &[String], empty: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::layout::{assert_bare_document_rules, assert_document_rules};
 
@@ -504,7 +537,7 @@ mod tests {
     /// A token secret, used to check where it is shown.
     const SECRET: &str = "kipu_tok_SECRET_VALUE_123";
 
-    fn member() -> Viewer<'static> {
+    pub(crate) fn member() -> Viewer<'static> {
         Viewer {
             handle: "ada",
             instance_admin: false,
@@ -512,7 +545,7 @@ mod tests {
         }
     }
 
-    fn no_notice() -> FormNotice<'static> {
+    pub(crate) fn no_notice() -> FormNotice<'static> {
         FormNotice {
             success: None,
             errors: &[],
@@ -524,6 +557,7 @@ mod tests {
             handle: "ada",
             display_name: "Ada Lovelace",
             email: "ada@example.org",
+            has_password: true,
         }
     }
 
@@ -579,6 +613,7 @@ mod tests {
             handle: "ada",
             csrf: "csrf-abc",
             next: None,
+            external: None,
         })
         .into_string();
         assert!(out.contains("<title>Log in - Kipu</title>"));
@@ -599,6 +634,7 @@ mod tests {
             handle: "",
             csrf: "c",
             next: None,
+            external: None,
         })
         .into_string();
         assert!(out.contains("class=\"glass\""));
@@ -620,6 +656,7 @@ mod tests {
             handle: "ada",
             csrf: "c",
             next: Some("/settings/tokens"),
+            external: None,
         })
         .into_string();
         assert_eq!(out.matches("role=\"alert\"").count(), 1);
@@ -634,6 +671,7 @@ mod tests {
             handle: PAYLOAD,
             csrf: "c",
             next: Some(PAYLOAD),
+            external: None,
         })
         .into_string();
         assert_bare_document_rules(&out);
@@ -648,6 +686,7 @@ mod tests {
             handle: "",
             csrf: "c",
             next: None,
+            external: None,
         })
         .into_string();
         assert!(out.contains("action=\"/login\""));
@@ -681,6 +720,75 @@ mod tests {
     fn account_page_offers_no_sign_in_link() {
         let out = account_page(&member(), &account(), &no_notice()).into_string();
         assert!(!out.contains("href=\"/login\""));
+    }
+
+    #[test]
+    fn account_without_a_password_has_no_password_form() {
+        let no_password = AccountView {
+            has_password: false,
+            ..account()
+        };
+        let out = account_page(&member(), &no_password, &no_notice()).into_string();
+        assert_document_rules(&out);
+        assert!(!out.contains("action=\"/settings/password\""));
+        assert!(!out.contains("type=\"password\""));
+        assert!(out.contains("Your account has no password."));
+        assert!(
+            !out.contains("You sign in with"),
+            "no service is configured"
+        );
+    }
+
+    #[tokio::test]
+    async fn account_without_a_password_names_the_external_service() {
+        use crate::notices::{with_notices, SiteNotices};
+        use std::sync::Arc;
+        let notices = SiteNotices {
+            sign_in_service: Some("Acme <SSO>".to_owned()),
+            ..SiteNotices::default()
+        };
+        let no_password = AccountView {
+            has_password: false,
+            ..account()
+        };
+        let out = with_notices(Arc::new(notices), async {
+            account_page(&member(), &no_password, &no_notice()).into_string()
+        })
+        .await;
+        assert!(out.contains("Your account has no password. You sign in with Acme &lt;SSO&gt;."));
+        assert!(!out.contains("action=\"/settings/password\""));
+    }
+
+    #[test]
+    fn account_page_links_to_the_personal_data_page() {
+        let out = account_page(&member(), &account(), &no_notice()).into_string();
+        assert!(out.contains("<a href=\"/settings/privacy\">Your data</a>"));
+    }
+
+    #[tokio::test]
+    async fn login_card_shows_notice_links_only_inside_a_scope() {
+        use crate::notices::{with_notices, SiteNotices};
+        use std::sync::Arc;
+        let notices = SiteNotices {
+            terms_url: Some("https://example.org/terms".to_owned()),
+            ..SiteNotices::default()
+        };
+        let render = || {
+            login_page(&LoginForm {
+                error: None,
+                handle: "",
+                csrf: "c",
+                next: None,
+                external: None,
+            })
+            .into_string()
+        };
+        let inside = with_notices(Arc::new(notices), async { render() }).await;
+        let card_end = inside.find("class=\"glass-foot\"").expect("card");
+        let notes = inside.find("aria-label=\"Notices\"").expect("notices");
+        assert!(card_end < notes, "the links sit under the card");
+        assert!(inside.contains("href=\"https://example.org/terms\""));
+        assert!(!render().contains("aria-label=\"Notices\""));
     }
 
     #[test]
@@ -732,6 +840,7 @@ mod tests {
             handle: PAYLOAD,
             display_name: PAYLOAD,
             email: PAYLOAD,
+            has_password: true,
         };
         let errors = [
             ("display_name", PAYLOAD),

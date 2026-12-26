@@ -6,25 +6,22 @@ use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::response::Response;
 use axum::Extension;
-use kipu_core::urls;
-use kipu_meta::Repo;
-use kipu_web::catalog::{self, CatalogView};
+use kipu_meta::{FoundModel, MetaError};
+use kipu_web::catalog::{self as render, CatalogView};
 use kipu_web::components::ModelRow;
 use kipu_web::layout::Viewer;
 use kipu_web::orgs::OrgProfileView;
 use kipu_web::pages;
 
 use crate::auth::Auth;
-use crate::catalog::{
-    counts_of, entries_of, facet_groups, load_entries, read_meta, Entry, Filters,
-};
+use crate::catalog::{self, Counted, Filters, Found, Listing, Shown, ViewQuery};
 use crate::csrf;
 use crate::http::{html_response, html_with_optional_cookie, see_other_with_cookies};
 use crate::settings::internal_failure;
 use crate::state::AppState;
 
 /// Models shown on the landing page.
-const LANDING_LIMIT: usize = 24;
+const LANDING_LIMIT: u32 = 24;
 
 /// `GET /`: the landing page for a visitor, with the latest models. A signed-in person is sent
 /// to the Models view, and an old search link (`/?q=`) goes to the same search there.
@@ -37,53 +34,93 @@ pub(crate) async fn home(
 ) -> Response {
     let filters = filters.cleaned();
     if auth.0.is_some() || !filters.query().is_empty() {
-        return see_other_with_cookies(
-            &Filters {
-                q: filters.q,
-                ..Filters::default()
-            }
-            .href(),
-            &[],
-        );
+        let search = Filters {
+            q: filters.q,
+            ..Filters::default()
+        };
+        return see_other_with_cookies(&Listing::with_filters(search).href(), &[]);
     }
-    let Some(mut entries) = load_entries(&state, &auth, "").await else {
-        return internal_failure(&state, &uri, &headers);
+    let found = match catalog::newest(&state, &auth, LANDING_LIMIT).await {
+        Ok(found) => found,
+        Err(err) => return listing_failed(&state, &uri, &headers, &err),
     };
-    entries.truncate(LANDING_LIMIT);
-    read_meta(&state, &mut entries).await;
-    let texts = texts_of(&entries);
-    let rows = rows_of(&entries, &texts);
+    let shown = catalog::shown_of(&state, &auth, found).await;
+    let rows = rows_of(&shown);
     render_for(&auth, &headers, |viewer| {
-        catalog::landing_page(viewer, &rows).into_string()
+        render::landing_page(viewer, &rows).into_string()
     })
 }
 
-/// `GET /models`: every model the caller may see, newest first, filtered by `?q=` and the
-/// sidebar parameters.
+/// `GET /models`: the models the caller may see, filtered by `?q=` and the sidebar parameters,
+/// in the order `sort` names, a page of 30 at a time.
 pub(crate) async fn models_index(
     State(state): State<AppState>,
     Extension(auth): Extension<Auth>,
-    Query(filters): Query<Filters>,
+    Query(query): Query<ViewQuery>,
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
-    let filters = filters.cleaned();
-    let Some(mut entries) = load_entries(&state, &auth, filters.query()).await else {
-        return internal_failure(&state, &uri, &headers);
+    let listing = Listing::from_query(query);
+    let view = match models_view(&state, &auth, &listing).await {
+        Ok(view) => view,
+        Err(err) => return listing_failed(&state, &uri, &headers, &err),
     };
-    read_meta(&state, &mut entries).await;
-    let counted = counts_of(&entries, &filters);
-    entries.retain(|entry| filters.matches(entry));
-    let texts = texts_of(&entries);
-    let view = CatalogView {
-        query: filters.query(),
-        filters: filters.active(),
-        facets: facet_groups(&counted, &filters),
-        models: rows_of(&entries, &texts),
+    let rows = rows_of(&view.shown);
+    let (prev, next) = catalog::pager_links(&listing, view.page, view.pages);
+    let page = CatalogView {
+        query: listing.filters.query(),
+        filters: listing.filters.active(),
+        facets: catalog::facet_groups(&view.counted, &listing),
+        models: rows,
+        total: view.total,
+        page: view.page,
+        pages: view.pages,
+        prev,
+        next,
+        sort: listing.sort.keyword(),
     };
     render_for(&auth, &headers, |viewer| {
-        catalog::models_page(viewer, &view).into_string()
+        render::models_page(viewer, &page).into_string()
     })
+}
+
+/// What the Models view shows, read from the store and ready to render.
+struct ModelsView {
+    total: u64,
+    page: u32,
+    pages: u32,
+    counted: Vec<Counted>,
+    shown: Vec<Shown>,
+}
+
+/// The page, its sidebar counts and the rows of `listing`, from the store.
+async fn models_view(
+    state: &AppState,
+    auth: &Auth,
+    listing: &Listing,
+) -> Result<ModelsView, MetaError> {
+    let Found {
+        models,
+        total,
+        page,
+        pages,
+    } = catalog::find_page(state, auth, listing).await?;
+    let counted = catalog::counts_for(state, auth, listing).await?;
+    let shown = catalog::shown_of(state, auth, models).await;
+    Ok(ModelsView {
+        total,
+        page,
+        pages,
+        counted,
+        shown,
+    })
+}
+
+/// The answer when the store could not list the models: the generic error page, with the cause
+/// in the log only.
+fn listing_failed(state: &AppState, uri: &Uri, headers: &HeaderMap, err: &MetaError) -> Response {
+    tracing::error!(error = %err, path = uri.path(), "listing models failed");
+    internal_failure(state, uri, headers)
 }
 
 /// Renders a page for an anonymous or a signed-in caller, setting the CSRF cookie when needed.
@@ -108,34 +145,16 @@ fn render_for(
     }
 }
 
-/// What a card shows of an entry besides its visibility: its name, page address and topic.
-struct Text {
-    name: String,
-    href: String,
-    topic: Option<String>,
-}
-
-fn texts_of(entries: &[Entry]) -> Vec<Text> {
-    entries
+/// The rows of the list, borrowing the models.
+fn rows_of(shown: &[Shown]) -> Vec<ModelRow<'_>> {
+    shown
         .iter()
-        .map(|entry| Text {
-            name: format!("{}/{}", entry.repo.namespace, entry.repo.name),
-            href: urls::model_path(&entry.repo.namespace, &entry.repo.name),
-            topic: entry.categories().into_iter().next(),
-        })
-        .collect()
-}
-
-fn rows_of<'a>(entries: &'a [Entry], texts: &'a [Text]) -> Vec<ModelRow<'a>> {
-    entries
-        .iter()
-        .zip(texts)
-        .map(|(entry, text)| ModelRow {
-            name: &text.name,
-            href: &text.href,
-            visibility: entry.repo.visibility,
-            summary: &entry.summary,
-            topic: text.topic.as_deref(),
+        .map(|model| ModelRow {
+            name: &model.name,
+            href: &model.href,
+            visibility: model.visibility,
+            summary: &model.summary,
+            topic: model.topic.as_deref(),
         })
         .collect()
 }
@@ -148,13 +167,11 @@ pub(crate) async fn namespace_response(
     auth: &Auth,
     headers: &HeaderMap,
     namespace: &str,
-    repos: &[Repo],
+    found: Vec<FoundModel>,
     profile: Option<&OrgProfileView<'_>>,
 ) -> Response {
-    let mut entries = entries_of(state, repos.to_vec()).await;
-    read_meta(state, &mut entries).await;
-    let texts = texts_of(&entries);
-    let rows = rows_of(&entries, &texts);
+    let shown = catalog::shown_of(state, auth, found).await;
+    let rows = rows_of(&shown);
     let (csrf, set_cookie) = match auth.0 {
         Some(_) => csrf::csrf_for_page(headers),
         None => (String::new(), None),

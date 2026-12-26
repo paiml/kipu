@@ -9,14 +9,15 @@ use std::time::Duration;
 use clap::Parser;
 use kipu_client::ClientError;
 use kipu_core::wire_jobs::{
-    FileTotals, FsckProblem, FsckReport, FsckStorage, GcReport, GcStorage, JobInfo, JobReport,
-    JobRequest,
+    FileTotals, FsckProblem, FsckReport, FsckStorage, GcReport, GcStorage, JobInfo, JobProgress,
+    JobReport, JobRequest, MoveReport,
 };
 
-use crate::cli::{Cli, Command};
-use crate::cli_jobs::{FsckArgs, GcArgs};
+use crate::cli::{Cli, Command, ModelCommand, RemoteCommand};
+use crate::cli_jobs::{FsckArgs, GcArgs, MoveArgs};
 use crate::commands_jobs::{
-    fsck_lines, gc_lines, job_lines, verdict, wait_for, NOTHING_REMOVED, POLL_INTERVAL,
+    fsck_lines, gc_lines, job_lines, move_lines, progress_line, verdict, wait_for, NOTHING_REMOVED,
+    POLL_INTERVAL,
 };
 
 /// A 64-digit BLAKE3 digest for the damaged files.
@@ -54,6 +55,7 @@ fn job(state: &str, report: Option<JobReport>) -> JobInfo {
         started_at: "2026-12-23T10:00:00Z".to_owned(),
         finished_at: None,
         report,
+        progress: None,
     }
 }
 
@@ -451,4 +453,101 @@ async fn the_retries_of_one_poll_start_again_at_the_next_poll() {
 #[test]
 fn the_command_polls_once_a_second() {
     assert_eq!(POLL_INTERVAL, Duration::from_secs(1));
+}
+
+/// Reason of a move that left the model where it was, as `verdict` words it.
+const NOT_MOVED: &str = "the model was not moved";
+
+/// The arguments of `kipu model move` from a command line.
+fn move_args(args: &[&str]) -> MoveArgs {
+    match parse(args).expect("parse").command {
+        Command::Remote(RemoteCommand::Model(ModelCommand::Move(args))) => args,
+        other => panic!("expected kipu model move, got {other:?}"),
+    }
+}
+
+/// A finished move run with the given report.
+fn move_job(report: MoveReport) -> JobInfo {
+    job("succeeded", Some(JobReport::Move(report)))
+}
+
+/// A report of a move that copied `copied` files of `bytes` bytes in total.
+fn moved(copied: u64, bytes: u64) -> MoveReport {
+    MoveReport {
+        model: "ada/bert".to_owned(),
+        from: "default".to_owned(),
+        to: "archive".to_owned(),
+        copied: FileTotals {
+            files: copied,
+            bytes,
+        },
+        present: FileTotals::default(),
+        error: None,
+    }
+}
+
+#[test]
+fn model_move_starts_a_move_of_the_model_to_the_backend() {
+    let request = move_args(&["model", "move", "ada/bert", "--to", "archive"]).request();
+    assert_eq!(request.kind, "move");
+    assert_eq!(request.model.as_deref(), Some("ada/bert"));
+    assert_eq!(request.to.as_deref(), Some("archive"));
+    assert!(!request.confirm);
+}
+
+#[test]
+fn a_complete_move_says_what_was_copied_and_that_old_files_wait_for_gc() {
+    let mut report = moved(12, 3_500_000_000);
+    report.present = FileTotals {
+        files: 2,
+        bytes: 10,
+    };
+    assert!(verdict(&move_job(report.clone())).is_ok());
+    let lines = move_lines(&report);
+    assert_eq!(lines[0], "Moved model ada/bert from default to archive.");
+    assert!(lines[1].starts_with("Copied 12 files"));
+    assert!(lines[1].contains("2 files"));
+    assert!(lines[2].contains("garbage collection"));
+}
+
+#[test]
+fn a_move_that_stopped_names_the_model_and_keeps_its_backend() {
+    let mut report = moved(0, 0);
+    report.error = Some("the copy to archive failed".to_owned());
+    let lines = move_lines(&report);
+    assert_eq!(
+        lines[0],
+        "Model ada/bert was not moved from default: the copy to archive failed"
+    );
+    assert_eq!(lines[1], "Model ada/bert stays on default.");
+    assert_eq!(verdict(&move_job(report)), Err(NOT_MOVED));
+}
+
+#[test]
+fn a_move_that_did_not_run_exits_with_failure() {
+    let job = job("failed", None);
+    assert_eq!(verdict(&job), Err("the job failed"));
+    assert!(job_lines(&job)
+        .iter()
+        .any(|line| line.starts_with("Job 7 failed")));
+}
+
+#[test]
+fn a_running_move_shows_its_progress_in_files_and_bytes() {
+    let mut running = job("running", None);
+    running.progress = Some(JobProgress {
+        done: FileTotals {
+            files: 3,
+            bytes: 2048,
+        },
+        total: FileTotals {
+            files: 10,
+            bytes: 4096,
+        },
+    });
+    assert_eq!(
+        progress_line(&running).as_deref(),
+        Some("Progress: 3 of 10 files, 2.0 KiB of 4.0 KiB.")
+    );
+    assert_eq!(progress_line(&job("running", None)), None);
 }

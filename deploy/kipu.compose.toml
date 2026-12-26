@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+# Kipu configuration used by deploy/compose.yaml. It is mounted read-only at /etc/kipu/kipu.toml.
+# Compose does not substitute variables into this file, so edit base_url to the address people
+# type, the same host name that KIPU_SITE names for Caddy. See deploy/kipu.example.toml for
+# every key.
+
+data_dir = "/data"
+
+[server]
+# The container listens on all interfaces. Only Caddy can reach this port: it is on the internal
+# backend network, and only Caddy publishes ports.
+listen = "0.0.0.0:8080"
+base_url = "https://kipu.example.internal"
+
+[database]
+url = "postgres://kipu@postgres:5432/kipu"
+password = "file:/run/secrets/kipu-db-password"
+
+# Creates the first administrator at startup, as `kipu admin bootstrap` does.
+[bootstrap]
+handle = "founder"
+password_file = "/run/secrets/kipu-admin-password"

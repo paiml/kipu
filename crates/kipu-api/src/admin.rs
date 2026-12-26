@@ -14,26 +14,34 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use axum::{Extension, Router};
 use kipu_core::EntityId;
-use kipu_meta::{Account, MetaError, NewAccount};
+use kipu_meta::{Account, AccountState, MetaError, NewAccount};
 use kipu_web::account::FormNotice;
 use kipu_web::admin::{
-    audit_page, overview_page, users_page, AuditRow, NewUserValues, StatsView, UserRow,
+    audit_page, overview_page, users_page, AccessView, AuditRow, ExternalSignInView, NewUserValues,
+    RetentionView, Standing, StatsView, UserRow,
 };
 use kipu_web::dates::human_date;
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::admin_access::change_access;
+use crate::admin_data_pages::{data_page, erase_data, export_data};
 use crate::admin_roles::change_role;
 use crate::auth::{Auth, Principal};
+use crate::config::Config;
 use crate::csrf;
 use crate::http::{html_with_optional_cookie, respond_problem, see_other_with_cookies};
+use crate::instance_access::InstanceAccess;
+use crate::oidc_settings::NewPeople;
 use crate::problem::ProblemKind;
 use crate::settings::{
     audit, browser_principal, field_pairs, hash_in_background, internal_failure, no_store,
     store_failure, BrowserPost,
 };
 use crate::state::AppState;
-use crate::validate::{validate_email, validate_handle, validate_password_policy, FieldError};
+use crate::validate::{
+    is_plain_text, validate_email, validate_handle, validate_password_policy, FieldError,
+};
 
 /// Most events shown on the audit page in one answer.
 const AUDIT_LIMIT: u32 = 200;
@@ -49,8 +57,13 @@ const HANDLE_TAKEN: &str = "That handle is already taken.";
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/admin", get(overview))
+        .route("/admin/settings", post(crate::admin_settings::save))
         .route("/admin/users", get(users).post(add_user))
         .route("/admin/users/{handle}/admin", post(change_role))
+        .route("/admin/users/{handle}/access", post(change_access))
+        .route("/admin/users/{handle}/data", get(data_page))
+        .route("/admin/users/{handle}/data/export", get(export_data))
+        .route("/admin/users/{handle}/data/erase", post(erase_data))
         .route("/admin/audit", get(audit_log))
         .route("/admin/storage", get(crate::admin_storage::storage))
         .layer(from_fn(no_store))
@@ -76,10 +89,17 @@ pub(crate) fn admin_principal(
     ))
 }
 
-/// `GET /admin`: the instance totals.
+/// Query of the overview: `saved=1` after the access settings were stored.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct OverviewQuery {
+    saved: Option<String>,
+}
+
+/// `GET /admin`: the instance totals and the access settings.
 pub(crate) async fn overview(
     State(state): State<AppState>,
     Extension(auth): Extension<Auth>,
+    Query(query): Query<OverviewQuery>,
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
@@ -89,6 +109,10 @@ pub(crate) async fn overview(
     };
     let totals = match state.meta.system_stats().await {
         Ok(totals) => totals,
+        Err(err) => return store_failure(&state, &uri, &headers, &err),
+    };
+    let access = match InstanceAccess::load(state.meta.as_ref()).await {
+        Ok(access) => access,
         Err(err) => return store_failure(&state, &uri, &headers, &err),
     };
     let view = StatsView {
@@ -101,15 +125,50 @@ pub(crate) async fn overview(
         admins: totals.admins,
     };
     let (csrf, set_cookie) = csrf::csrf_for_page(&headers);
-    let html = overview_page(&principal.viewer(&csrf), &view).into_string();
+    let retention = retention_view(&state.config);
+    let external = external_sign_in(&state.config);
+    let html = overview_page(
+        &principal.viewer(&csrf),
+        &view,
+        AccessView {
+            anonymous: access.anonymous,
+            default_visibility: access.default_visibility,
+            saved: query.saved.as_deref() == Some("1"),
+        },
+        &retention,
+        external.as_ref(),
+    )
+    .into_string();
     html_with_optional_cookie(StatusCode::OK, html, set_cookie)
 }
 
-/// Query of the users page: the handle a redirect after a change names.
+/// The external sign-in service of the overview, when `[oidc]` is configured.
+fn external_sign_in(config: &Config) -> Option<ExternalSignInView<'_>> {
+    config.oidc.as_ref().map(|oidc| ExternalSignInView {
+        name: &oidc.name,
+        issuer: &oidc.issuer,
+        creates_accounts: oidc.accounts == NewPeople::Create,
+    })
+}
+
+/// The retention and notice values of the overview panel, read from the configuration.
+fn retention_view(config: &Config) -> RetentionView<'_> {
+    RetentionView {
+        session_days: u32::try_from(config.retention.session_days).unwrap_or_default(),
+        audit_days: u32::try_from(config.retention.audit_days).unwrap_or_default(),
+        privacy_url: config.notices.privacy_url.as_deref(),
+        terms_url: config.notices.terms_url.as_deref(),
+        abuse_contact: config.notices.abuse_contact.as_deref(),
+    }
+}
+
+/// Query of the users page: the handle a redirect after a change names, or the erasure flag.
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct UsersQuery {
     added: Option<String>,
     changed: Option<String>,
+    access: Option<String>,
+    erased: Option<String>,
 }
 
 /// `GET /admin/users`: the add-user form and the accounts.
@@ -145,12 +204,26 @@ pub(crate) async fn users(
 /// What a redirect after a change tells the administrator, worked out from the stored accounts
 /// so that nothing from the address is ever shown.
 fn flash_of(query: &UsersQuery, accounts: &[Account]) -> Option<String> {
+    if query.erased.as_deref() == Some("1") {
+        return Some("The account was erased.".to_owned());
+    }
     let find = |handle: &Option<String>| {
         let handle = handle.as_deref()?;
         accounts.iter().find(|account| account.handle == handle)
     };
     if let Some(account) = find(&query.added) {
         return Some(format!("User {} was added.", account.handle));
+    }
+    if let Some(account) = find(&query.access) {
+        let suspended = account.state == AccountState::Suspended;
+        return Some(if suspended {
+            format!(
+                "{} is suspended. Their sessions and API tokens are deleted.",
+                account.handle
+            )
+        } else {
+            format!("{} can log in again.", account.handle)
+        });
     }
     let account = find(&query.changed)?;
     Some(if account.instance_admin {
@@ -182,6 +255,11 @@ pub(crate) fn users_response(
             admin: account.instance_admin,
             created,
             is_self: account.id == principal.account.id,
+            standing: match account.state {
+                AccountState::Active => Standing::Active,
+                AccountState::Suspended => Standing::Suspended,
+                AccountState::Erased => Standing::Erased,
+            },
         })
         .collect();
     let (csrf, set_cookie) = csrf::csrf_for_page(headers);
@@ -205,8 +283,7 @@ fn check_new_user(fields: &crate::tokens::Fields) -> Result<ValidUser, Vec<Field
     let password = fields.get("password").unwrap_or_default();
     let policy = validate_password_policy(password);
     let name = fields.get("display_name").unwrap_or_default().trim();
-    let name_ok =
-        name.chars().count() <= MAX_DISPLAY_NAME_CHARS && !name.contains(char::is_control);
+    let name_ok = name.chars().count() <= MAX_DISPLAY_NAME_CHARS && is_plain_text(name);
     let mut errors: Vec<FieldError> = Vec::new();
     errors.extend(handle.as_ref().err().cloned());
     errors.extend(email.as_ref().err().cloned());

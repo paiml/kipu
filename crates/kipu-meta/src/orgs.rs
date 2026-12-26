@@ -63,6 +63,8 @@ pub struct OrgProfile {
     pub members_visibility: FieldVisibility,
     /// Whether plain members may create repositories.
     pub allow_member_repo_create: bool,
+    /// Whether default branches and tags take only revisions with a verified signature.
+    pub require_signatures: bool,
 }
 
 impl OrgProfile {
@@ -79,6 +81,7 @@ impl OrgProfile {
             website_visibility: FieldVisibility::Public,
             members_visibility: FieldVisibility::Members,
             allow_member_repo_create: false,
+            require_signatures: false,
         }
     }
 }

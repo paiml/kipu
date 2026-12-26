@@ -33,6 +33,7 @@ fn settings_form(display_name: &'static str) -> OrgSettingsForm<'static> {
         website_visibility: "signed_in",
         members_visibility: "members",
         allow_member_repo_create: false,
+        require_signatures: false,
         notice: None,
         error: None,
         confirm_error: None,
@@ -46,6 +47,36 @@ fn owners_see_the_settings_tab_and_others_do_not() {
     let plain = org_tabs("acme", OrgSection::Teams, false).into_string();
     assert!(!plain.contains("/settings"));
     assert!(plain.contains("href=\"/orgs/acme/teams\" aria-current=\"page\""));
+}
+
+#[test]
+fn the_signing_keys_tab_is_for_owners_and_sits_before_settings() {
+    let owner = org_tabs("acme", OrgSection::Keys, true).into_string();
+    assert!(
+        owner.contains("href=\"/orgs/acme/keys\" aria-current=\"page\""),
+        "{owner}"
+    );
+    let keys_at = owner.find("Signing keys").expect("keys tab");
+    assert!(keys_at < owner.find("Settings").expect("settings tab"));
+    let plain = org_tabs("acme", OrgSection::Teams, false).into_string();
+    assert!(!plain.contains("/keys"), "{plain}");
+}
+
+#[test]
+fn the_require_signatures_checkbox_reflects_the_stored_policy() {
+    let mut form = settings_form("Acme");
+    form.require_signatures = true;
+    let html = org_settings_page(&viewer(), &owner_header(), &form).into_string();
+    assert!(html.contains("name=\"require_signatures\""), "{html}");
+    assert!(
+        html.contains("Require signatures on the default branch"),
+        "{html}"
+    );
+    assert!(html.contains("checked"), "{html}");
+    assert!(
+        html.contains("Nobody is exempt, owners included."),
+        "{html}"
+    );
 }
 
 #[test]

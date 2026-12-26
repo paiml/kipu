@@ -30,7 +30,7 @@ use crate::problem::{Problem, ProblemKind};
 use crate::session;
 use crate::state::AppState;
 use crate::tokens::{read_form_up_to, Fields, FormError, MAX_FORM_BYTES};
-use crate::validate::{validate_password_policy, FieldError};
+use crate::validate::{is_plain_text, validate_password_policy, FieldError};
 
 /// Most characters in a display name.
 const MAX_DISPLAY_NAME_CHARS: usize = 100;
@@ -272,6 +272,7 @@ fn account_response(
         handle: &principal.account.handle,
         display_name: page.display_name,
         email: page.email,
+        has_password: !principal.account.password_hash.is_empty(),
     };
     let notice = FormNotice {
         success: page.success,
@@ -375,7 +376,7 @@ pub fn check_profile(display_name: &str, email: &str) -> Result<(String, String)
 pub fn check_display_name(raw: &str) -> Result<String, FieldError> {
     let name = raw.trim();
     let length = name.chars().count();
-    if (1..=MAX_DISPLAY_NAME_CHARS).contains(&length) && !name.chars().any(char::is_control) {
+    if (1..=MAX_DISPLAY_NAME_CHARS).contains(&length) && is_plain_text(name) {
         Ok(name.to_owned())
     } else {
         Err(FieldError::new("display_name", DISPLAY_NAME_MESSAGE))
@@ -407,25 +408,15 @@ fn is_email_shape(email: &str) -> bool {
 /// passwords are counted by the throttle, and a blocked account gets 429. On success the new
 /// password replaces the old, every session of the account ends, and this browser gets a new one.
 pub(crate) async fn password_submit(post: BrowserPost) -> Response {
-    let BrowserPost {
-        state,
-        principal,
-        fields,
-        uri,
-        headers,
-    } = post;
-    let key = format!("pw:{}", principal.account.id);
-    let now = unix_now();
-    if let Err(wait) = state.throttle.check(&key, now) {
-        let response = respond_problem(
-            &state,
-            uri.path(),
-            &headers,
-            ProblemKind::RateLimited,
-            THROTTLED_DETAIL,
-        );
-        return with_retry_after(response, wait);
+    if post.principal.account.password_hash.is_empty() {
+        return no_password_refused(&post);
     }
+    let (key, now) = match password_attempt(&post) {
+        Ok(attempt) => attempt,
+        Err(response) => return response,
+    };
+    let (state, principal, fields) = (post.state, post.principal, post.fields);
+    let (uri, headers) = (post.uri, post.headers);
     let current = fields.get("current_password").unwrap_or_default();
     let replacement = fields.get("new_password").unwrap_or_default();
     let confirm = fields.get("confirm_password").unwrap_or_default();
@@ -449,9 +440,42 @@ pub(crate) async fn password_submit(post: BrowserPost) -> Response {
     }
 }
 
+/// The account page for an account without a password. Its password form is not offered, so a
+/// post to it is refused before any password is checked.
+fn no_password_refused(post: &BrowserPost) -> Response {
+    let page = AccountPage {
+        status: StatusCode::FORBIDDEN,
+        display_name: &post.principal.account.display_name,
+        email: &post.principal.account.email,
+        success: None,
+        errors: &[],
+    };
+    account_response(&post.principal, &post.headers, &page)
+}
+
+/// The throttle key of the account and the current time, for a form that asks for the current
+/// password. After too many wrong ones the answer is a 429.
+pub(crate) fn password_attempt(post: &BrowserPost) -> Result<(String, u64), Response> {
+    let key = format!("pw:{}", post.principal.account.id);
+    let now = unix_now();
+    match post.state.throttle.check(&key, now) {
+        Ok(()) => Ok((key, now)),
+        Err(wait) => {
+            let response = respond_problem(
+                &post.state,
+                post.uri.path(),
+                &post.headers,
+                ProblemKind::RateLimited,
+                THROTTLED_DETAIL,
+            );
+            Err(with_retry_after(response, wait))
+        }
+    }
+}
+
 /// Verify the current password. A right answer clears the throttle's count for the account, and
 /// a wrong one adds to it. The result is the field error, when there is one.
-async fn check_current(
+pub(crate) async fn check_current(
     state: &AppState,
     principal: &Principal,
     key: &str,
@@ -519,7 +543,7 @@ async fn change_password(
         account_id: id,
         ip: None,
         user_agent: user_agent(headers),
-        expires_at: session::expires_at_from_now(),
+        expires_at: session::expires_at_from_now(state.config.retention.session_days),
     };
     state
         .meta
@@ -555,7 +579,8 @@ fn password_saved(
     };
     let mut response = account_response(principal, headers, &page);
     let secure = session::secure_for(&state.config.server.base_url);
-    if let Ok(line) = HeaderValue::from_str(&session::set_cookie(session_value, secure)) {
+    let days = state.config.retention.session_days;
+    if let Ok(line) = HeaderValue::from_str(&session::set_cookie(session_value, secure, days)) {
         response.headers_mut().append(header::SET_COOKIE, line);
     }
     response

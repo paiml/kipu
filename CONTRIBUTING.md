@@ -17,21 +17,23 @@ By signing off, you certify that you have the right to submit the work under the
 Run the full gate locally. It is the same sequence CI runs:
 
 ```sh
-make gate      # fmt-check, lint, satd, complexity (pmat), test
+make gate      # fmt-check, lint, satd, complexity (pmat), comply (pmat), test, enforce (pmat)
 make cov       # line coverage, 95 percent floor
 make deny      # cargo-deny: advisories, licenses, bans, sources
 ```
 
-Install pmat once with `cargo install pmat --locked`.
+Use the pmat version that CI pins in `scripts/ci-tools.sh`, because another version runs other checks: `cargo install pmat --locked --version 3.48.3`.
 
 The quality bar:
 
 - Warnings are errors (`cargo clippy --workspace --all-targets -- -D warnings`).
 - Cyclomatic complexity is at most 10 per function, enforced by `pmat quality-gates` through `.pmat-gates.toml`. Cognitive complexity is at most 15, and a function is at most 60 lines (`clippy.toml`).
+- `make comply` (`pmat comply check`) must pass. Its limits are in `.pmat-gates.toml`, and the checks that are turned off are in `.pmat.yaml`, each with the reason. Fix a finding instead of adding an exemption, unless the check is wrong.
 - `make enforce` (`pmat enforce extreme`) must pass for every crate: each file keeps a technical-debt grade of at least 90, which in practice means small functions and files that are not dominated by one huge module, and no block of 10 or more identical lines appears twice. Large test suites belong in a `tests.rs` beside the module.
 - Parsers and validators of untrusted input get a fuzz target in `fuzz/` (`make fuzz`), and a fuzz finding becomes a regression test and a seed.
 - Self-admitted technical debt markers are not allowed in Rust sources. `make satd` checks this, so fix the problem or open an issue instead of leaving a marker in code.
 - `unwrap`, `expect` and `panic!` are not allowed outside tests. Return errors.
+- A change under `/hf` must pass `scripts/hf-compat.sh`, which runs the real Hugging Face clients. It needs `uv` and network access to fetch them.
 - Every source file starts with `// SPDX-License-Identifier: Apache-2.0`.
 - Public items have a one-line doc comment. Each module has a module-level doc comment.
 - A change includes its tests, including negative cases.

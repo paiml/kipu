@@ -406,6 +406,19 @@ code {
   margin: 0;
 }
 
+.notices ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin: var(--space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notices a {
+  color: inherit;
+}
+
 @media (min-width: 768px) {
   .header-inner {
     flex-wrap: nowrap;
@@ -530,6 +543,11 @@ code {
   color: var(--ink-muted);
 }
 
+.badge-danger {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
 .counter {
   display: inline-flex;
   align-items: center;
@@ -637,6 +655,7 @@ code {
 }
 
 .model-summary {
+  overflow-wrap: anywhere;
   flex-basis: 100%;
   margin: 0;
   color: var(--ink-muted);
@@ -935,6 +954,11 @@ code {
 
 select.input {
   height: 32px;
+}
+
+.sort-select {
+  flex: none;
+  width: auto;
 }
 
 .field-hint {
@@ -1977,6 +2001,10 @@ select.input {
   border-color: var(--line-strong);
 }
 
+:root .badge-danger {
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+}
+
 /* ---------- Repository head: "owner / name" on one line, actions on the right ---------- */
 :root .breadcrumb:has(+ .model-head) {
   display: none;
@@ -2544,6 +2572,21 @@ select.input {
   margin: 0 0 var(--space-2);
 }
 
+.pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  margin: var(--space-3) 0 0;
+}
+
+.pager-status {
+  color: var(--ink-meta);
+  font-size: var(--text-small);
+  font-variant-numeric: tabular-nums;
+}
+
 /* ---------- Log in: a glass card, no site chrome ---------- */
 .bare-main {
   min-height: 100vh;
@@ -2552,8 +2595,10 @@ select.input {
 
 .glass-backdrop {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: var(--space-4);
   min-height: 100vh;
   padding: var(--space-6) clamp(16px, 8vw, 128px);
   background:
@@ -2631,11 +2676,37 @@ select.input {
   height: 40px;
 }
 
+.glass-separator {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-3) 0;
+  color: var(--ink-meta);
+  font-size: var(--text-small);
+}
+
+.glass-separator::before,
+.glass-separator::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid currentColor;
+  opacity: 0.35;
+}
+
 .glass-foot {
   margin: 0;
   color: var(--ink-meta);
   font-size: var(--text-small);
   text-align: center;
+}
+
+.glass-backdrop > .notices {
+  color: var(--ink-meta);
+  font-size: var(--text-small);
+}
+
+.glass-backdrop > .notices ul {
+  justify-content: center;
 }
 
 /* ---------- Administration ---------- */
@@ -2709,6 +2780,10 @@ select.input {
   text-align: right;
 }
 
+.user-table td.num .btn {
+  margin: 2px 0 2px var(--space-1);
+}
+
 .user-handle {
   display: block;
   font-weight: 600;
@@ -2760,6 +2835,11 @@ select.input {
 .badge-admin {
   background: var(--accent-soft);
   color: var(--accent-deep);
+}
+
+.badge-suspended {
+  background: var(--danger-bg);
+  color: var(--danger);
 }
 
 /* ---------- Card editor: the form beside its live preview, one column below 1024px ---------- */
@@ -2859,4 +2939,36 @@ select.input {
 
 .card-actions {
   margin: 0 0 var(--space-3);
+}
+
+.job-progress progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--accent);
+}
+
+.job-progress p {
+  margin: var(--space-2) 0 0;
+  color: var(--ink-muted);
+}
+
+/* ---------- Signing keys and trust panels ---------- */
+.key-input {
+  width: 100%;
+  min-height: 9em;
+  padding: var(--space-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--ink);
+  font: 400 var(--text-small) / 1.4 var(--font-mono);
+  resize: vertical;
+}
+
+.key-input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.apr-file + .apr-file {
+  margin-top: var(--space-3);
 }

@@ -5,3 +5,5 @@ data
 fuzz
 .demo
 .dev
+dist
+deploy/secrets

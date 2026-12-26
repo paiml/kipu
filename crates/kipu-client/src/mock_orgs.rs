@@ -68,6 +68,7 @@ fn info(handle: &str, org: &Org) -> OrgInfo {
         description: org.description.clone(),
         website: org.website.clone(),
         role: caller_role(org).map(str::to_owned),
+        require_signatures: false,
         created_at: NOW.to_owned(),
     }
 }

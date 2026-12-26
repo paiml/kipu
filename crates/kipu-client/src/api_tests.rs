@@ -6,7 +6,7 @@ use kipu_core::manifest::Mode;
 use crate::http::Http;
 use crate::mock_fixtures::{assert_problem, Fixture};
 use crate::mock_server::TOKEN;
-use crate::{Client, ClientConfig, ClientError};
+use crate::{Client, ClientConfig, ClientError, ModelSearch};
 
 #[tokio::test]
 async fn whoami_returns_the_account_and_a_trailing_slash_is_ignored() {
@@ -169,4 +169,113 @@ fn the_client_debug_output_never_shows_the_token() {
     let text = format!("{client:?}");
     assert!(!text.contains("kipu_secret_value"), "{text}");
     assert!(text.contains("endpoint"), "{text}");
+}
+
+#[tokio::test]
+async fn plain_listing_sends_only_the_limit_and_the_cursor() {
+    let fx = Fixture::new().await;
+    let client = fx.client();
+    client
+        .create_model("alice", "a", None)
+        .await
+        .expect("create");
+    client.list_models(Some("0"), 7).await.expect("listing");
+    assert_eq!(
+        fx.mock
+            .count(|line| line == "GET /api/v1/models?limit=7&cursor=0"),
+        1
+    );
+}
+
+#[tokio::test]
+async fn search_sends_each_set_filter_under_its_wire_name() {
+    let fx = Fixture::new().await;
+    let client = fx.client();
+    client
+        .create_model("alice", "resnet", None)
+        .await
+        .expect("create");
+    let search = ModelSearch {
+        text: Some("res".to_owned()),
+        category: Some("image".to_owned()),
+        library: Some("torch".to_owned()),
+        license: Some("mit".to_owned()),
+        namespace: Some("alice".to_owned()),
+        sort: Some("updated".to_owned()),
+    };
+    let page = client
+        .search_models(&search, None, 5)
+        .await
+        .expect("search");
+    assert_eq!(page.models.len(), 1);
+    assert_eq!(page.total, Some(1));
+    let logged = "GET /api/v1/models?q=res&category=image&library=torch&license=mit\
+                  &namespace=alice&sort=updated&limit=5";
+    assert_eq!(fx.mock.count(|line| line == logged), 1);
+}
+
+#[tokio::test]
+async fn search_text_is_percent_encoded_and_matches_literally() {
+    let fx = Fixture::new().await;
+    let client = fx.client();
+    client
+        .create_model("alice", "resnet", None)
+        .await
+        .expect("create");
+    let hostile = "a&b=c d+e#f%g/h?i\u{e9}";
+    let search = ModelSearch {
+        text: Some(hostile.to_owned()),
+        ..ModelSearch::default()
+    };
+    let page = client
+        .search_models(&search, None, 10)
+        .await
+        .expect("search");
+    assert!(page.models.is_empty(), "{page:?}");
+    assert_eq!(page.total, Some(0));
+    let encoded = "q=a%26b%3Dc%20d%2Be%23f%25g%2Fh%3Fi%C3%A9";
+    assert_eq!(
+        fx.mock
+            .count(|line| line.contains(encoded) && line.contains("limit=10")),
+        1
+    );
+}
+
+#[tokio::test]
+async fn search_text_ignores_case_and_matches_part_of_the_name() {
+    let fx = Fixture::new().await;
+    let client = fx.client();
+    client
+        .create_model("alice", "ResNet", None)
+        .await
+        .expect("create");
+    client
+        .create_model("bob", "vgg", None)
+        .await
+        .expect("create");
+    let search = ModelSearch {
+        text: Some("RESNET".to_owned()),
+        ..ModelSearch::default()
+    };
+    let page = client
+        .search_models(&search, None, 10)
+        .await
+        .expect("search");
+    let names: Vec<&str> = page.models.iter().map(|m| m.name.as_str()).collect();
+    assert_eq!(names, ["ResNet"]);
+}
+
+#[tokio::test]
+async fn an_unknown_sort_order_is_refused() {
+    let fx = Fixture::new().await;
+    let client = fx.client();
+    let search = ModelSearch {
+        sort: Some("popularity".to_owned()),
+        ..ModelSearch::default()
+    };
+    let err = client
+        .search_models(&search, None, 10)
+        .await
+        .expect_err("unknown sort");
+    assert_problem(err, 400, "invalid-request");
 }

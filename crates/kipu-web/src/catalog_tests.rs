@@ -24,11 +24,30 @@ fn row(name: &'static str, visibility: Visibility) -> ModelRow<'static> {
 }
 
 fn view(models: Vec<ModelRow<'_>>) -> CatalogView<'_> {
+    let total = u64::try_from(models.len()).expect("a short list");
     CatalogView {
         query: "",
         filters: Vec::new(),
         facets: Vec::new(),
         models,
+        total,
+        page: 1,
+        pages: 1,
+        prev: None,
+        next: None,
+        sort: "updated",
+    }
+}
+
+/// A view of page `page` out of `pages`, with links to the neighbours when they exist.
+fn paged(page: u32, pages: u32) -> CatalogView<'static> {
+    CatalogView {
+        total: 183,
+        page,
+        pages,
+        prev: (page > 1).then(|| format!("/models?page={}", page - 1)),
+        next: (page < pages).then(|| format!("/models?page={}", page + 1)),
+        ..view(vec![row("ada/a", Visibility::Public)])
     }
 }
 
@@ -215,4 +234,92 @@ fn the_header_follows_the_viewer() {
     let signed_in = models_page(Some(&viewer()), &view(Vec::new())).into_string();
     assert!(signed_in.contains("action=\"/logout\""));
     assert!(!signed_in.contains("href=\"/login\""));
+}
+
+#[test]
+fn one_page_shows_no_pager() {
+    let out = models_page(None, &paged(1, 1)).into_string();
+    assert!(!out.contains("aria-label=\"Pages\""));
+    assert!(!out.contains("class=\"pager\""));
+}
+
+#[test]
+fn a_middle_page_links_both_neighbours_and_says_where_it_is() {
+    let out = models_page(None, &paged(2, 7)).into_string();
+    assert!(out.contains("<nav class=\"pager\" aria-label=\"Pages\">"));
+    assert!(out.contains("Page 2 of 7"));
+    assert!(out.contains("href=\"/models?page=1\" rel=\"prev\">Previous</a>"));
+    assert!(out.contains("href=\"/models?page=3\" rel=\"next\">Next</a>"));
+}
+
+#[test]
+fn the_first_and_last_pages_link_one_way_only() {
+    let first = models_page(None, &paged(1, 7)).into_string();
+    assert!(!first.contains("rel=\"prev\""));
+    assert!(first.contains("rel=\"next\""));
+    let last = models_page(None, &paged(7, 7)).into_string();
+    assert!(last.contains("rel=\"prev\""));
+    assert!(!last.contains("rel=\"next\""));
+    assert!(last.contains("Page 7 of 7"));
+}
+
+#[test]
+fn the_pager_sits_inside_the_live_results() {
+    let out = models_page(None, &paged(2, 7)).into_string();
+    let results = out.find("data-live=\"results\"").expect("results");
+    let pager = out.find("aria-label=\"Pages\"").expect("pager");
+    assert!(results < pager);
+    assert!(out.find("data-live=\"sidebar\"").expect("sidebar") < results);
+}
+
+#[test]
+fn pager_links_keep_their_query_and_are_escaped() {
+    let mut view = paged(2, 7);
+    view.prev = Some("/models?q=a%20b&category=ocr&page=1".to_owned());
+    view.next = Some("/models?q=\"><b>&page=3".to_owned());
+    let out = models_page(None, &view).into_string();
+    assert!(out.contains("href=\"/models?q=a%20b&amp;category=ocr&amp;page=1\""));
+    assert!(out.contains("href=\"/models?q=&quot;&gt;&lt;b&gt;&amp;page=3\""));
+    assert!(!out.contains("<b>"));
+}
+
+#[test]
+fn the_count_is_the_total_and_uses_the_plural() {
+    let mut view = paged(1, 1);
+    view.total = 183;
+    assert!(models_page(None, &view)
+        .into_string()
+        .contains("183 models<"));
+    view.total = 1;
+    assert!(models_page(None, &view).into_string().contains("1 model<"));
+    view.total = 0;
+    view.models = Vec::new();
+    view.query = "zzz";
+    assert!(!models_page(None, &view).into_string().contains("models<"));
+}
+
+#[test]
+fn the_selected_sort_is_marked_and_the_others_are_not() {
+    let mut view = view(vec![row("ada/a", Visibility::Public)]);
+    view.sort = "size";
+    let out = models_page(None, &view).into_string();
+    assert!(out.contains("value=\"size\" selected>Size</option>"));
+    assert!(out.contains("<option value=\"updated\">Recently updated</option>"));
+    assert!(out.contains("<option value=\"name\">Name</option>"));
+    assert_eq!(out.matches(" selected>").count(), 1);
+}
+
+#[test]
+fn the_sort_select_is_in_the_search_form_before_its_button() {
+    let out = models_page(None, &view(Vec::new())).into_string();
+    let select = out.find("name=\"sort\"").expect("sort select");
+    assert!(out.find("<form").expect("form") < select);
+    assert!(select < out.find("type=\"submit\">Search</button>").expect("button"));
+    assert!(out.contains("aria-label=\"Sort models\""));
+}
+
+#[test]
+fn the_landing_page_has_no_sort_select() {
+    let out = landing_page(None, &[row("ada/a", Visibility::Public)]).into_string();
+    assert!(!out.contains("name=\"sort\""));
 }

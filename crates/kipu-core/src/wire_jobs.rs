@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JobRequest {
-    /// `gc` or `fsck`.
+    /// `gc`, `fsck` or `move`.
     pub kind: String,
     /// `gc`: remove what is due. Without it the run only looks.
     #[serde(default)]
@@ -18,6 +18,12 @@ pub struct JobRequest {
     /// `fsck`: compare names and sizes without reading the files.
     #[serde(default)]
     pub quick: bool,
+    /// `move`: the model to move, as `namespace/name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// `move`: the backend that is to hold its files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
 }
 
 /// One run of a job.
@@ -37,6 +43,18 @@ pub struct JobInfo {
     pub finished_at: Option<String>,
     /// What the run found and did, `null` while it runs and after an interruption.
     pub report: Option<JobReport>,
+    /// How far a running job got. Only a move says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<JobProgress>,
+}
+
+/// How far a running job got.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobProgress {
+    /// What is done.
+    pub done: FileTotals,
+    /// What there is to do.
+    pub total: FileTotals,
 }
 
 /// `GET /api/v1/admin/jobs` response body.
@@ -54,6 +72,8 @@ pub enum JobReport {
     Gc(GcReport),
     /// Integrity check.
     Fsck(FsckReport),
+    /// A model moved to another backend.
+    Move(MoveReport),
     /// The job could not run at all; a fixed sentence that says why.
     Error(String),
 }
@@ -112,6 +132,24 @@ impl FileTotals {
         self.files += 1;
         self.bytes += bytes;
     }
+}
+
+/// What moving a model to another backend did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveReport {
+    /// The model, as `namespace/name`.
+    pub model: String,
+    /// The backend that held its files.
+    pub from: String,
+    /// The backend that was asked for.
+    pub to: String,
+    /// Files copied by this run.
+    pub copied: FileTotals,
+    /// Files that already were on the new backend.
+    pub present: FileTotals,
+    /// Why the model stayed where it was; `None` after a complete move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// What an integrity check found.

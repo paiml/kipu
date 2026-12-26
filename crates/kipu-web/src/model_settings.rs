@@ -7,19 +7,11 @@ use maud::{html, Markup};
 
 use crate::components::{
     banner, box_panel, hidden_input, page_title, select_field, submit_button, tabs, text_field,
-    BannerKind, ButtonVariant, Field, SelectField, Tab,
+    BannerKind, ButtonVariant, Field, SelectField, Tab, VISIBILITY_CHOICES,
 };
 use crate::layout::{page_for, Viewer};
 use crate::model_chrome::{model_header, Section};
 use crate::models::{full_name, model_path, ModelHeader};
-
-/// Visibility choices of the settings form, as `(keyword, label)` pairs.
-const VISIBILITY_CHOICES: [(&str, &str); 4] = [
-    ("public", "Public"),
-    ("view_only", "View-only"),
-    ("internal", "Internal"),
-    ("private", "Private"),
-];
 
 /// The sub-tabs under the Settings tab: which part of the settings a page shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,12 +64,36 @@ pub struct SettingsForm<'a> {
     pub confirm_error: Option<&'a str>,
 }
 
+/// The "Move to other storage" panel: the form that starts a move of the model to another backend.
+#[derive(Debug, Clone, Copy)]
+pub struct MoveForm<'a> {
+    /// Route the form posts to.
+    pub action: &'a str,
+    /// CSRF value of the form.
+    pub csrf: &'a str,
+    /// Name of the backend that holds the files now.
+    pub current: &'a str,
+    /// Names of the other configured backends, in name order.
+    pub targets: &'a [&'a str],
+}
+
 /// Settings page: the visibility form and the danger zone.
 #[must_use]
 pub fn model_settings_page(
     viewer: &Viewer<'_>,
     header: &ModelHeader<'_>,
     form: &SettingsForm<'_>,
+) -> Markup {
+    model_settings_page_with_move(viewer, header, form, None)
+}
+
+/// Settings page, with the move panel after the storage box when `move_to` is given.
+#[must_use]
+pub fn model_settings_page_with_move(
+    viewer: &Viewer<'_>,
+    header: &ModelHeader<'_>,
+    form: &SettingsForm<'_>,
+    move_to: Option<&MoveForm<'_>>,
 ) -> Markup {
     page_for(
         Some(viewer),
@@ -93,9 +109,40 @@ pub fn model_settings_page(
             }
             (box_panel("Visibility", &visibility_form(header, form)))
             (box_panel("Storage", &storage_field(form)))
+            @if let Some(move_form) = move_to {
+                (box_panel("Move to other storage", &move_panel(move_form)))
+            }
             (danger_zone(header, form))
         },
     )
+}
+
+/// The move form. It says that the model keeps working and that garbage collection removes the
+/// old files later; the select offers the other backends.
+fn move_panel(form: &MoveForm<'_>) -> Markup {
+    let options: Vec<(&str, &str)> = form.targets.iter().map(|name| (*name, *name)).collect();
+    html! {
+        p {
+            "The model keeps working during the move. Its files are copied to the backend you "
+            "choose, then the model uses that backend. The old files on " (form.current)
+            " are removed later by garbage collection."
+        }
+        form method="post" action=(form.action) {
+            (hidden_input("csrf", form.csrf))
+            (select_field(&SelectField {
+                id: "move-to",
+                label: "Move to",
+                name: "to",
+                options: &options,
+                selected: None,
+                hint: Some("Only the backends that are not the current one are offered."),
+                error: None,
+            }))
+            div class="form-actions" {
+                (submit_button(ButtonVariant::Default, "Move to other storage"))
+            }
+        }
+    }
 }
 
 fn visibility_form(header: &ModelHeader<'_>, form: &SettingsForm<'_>) -> Markup {
@@ -129,7 +176,7 @@ fn storage_field(form: &SettingsForm<'_>) -> Markup {
             input class="input" id="storage" type="text" value=(form.storage) readonly
                 aria-describedby="storage-hint";
             p class="field-hint" id="storage-hint" {
-                "Read-only. The storage backend is chosen when the model is created."
+                "Read-only. An instance administrator can move the model to another backend."
             }
         }
     }

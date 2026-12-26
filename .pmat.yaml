@@ -1,0 +1,14 @@
+# Configuration of `pmat comply check`, which `make comply` runs.
+#
+# Its limits are in .pmat-gates.toml. A check is turned off only when it cannot tell right from wrong here. Every entry says why.
+comply:
+  checks:
+    # Both ask GitHub's older branch-protection API, which answers 404 because `main` is protected
+    # by a ruleset. The ruleset requires the check named `gate`, which includes cargo-deny. The
+    # name is recorded in .github/required-status-checks.txt.
+    cb-1700: { enabled: false }
+    cb-1701: { enabled: false }
+  suppressions:
+    - rules: ["CB-954"]
+      files: [".github/workflows/**", "deploy/compose.yaml"]
+      reason: "The rule matches key names. `persist-credentials: false` keeps credentials out of the checkout, and POSTGRES_PASSWORD_FILE is the path of a file."
