@@ -7,10 +7,11 @@ use axum::http::{header, Method, StatusCode};
 use serde_json::{json, Value};
 
 use crate::auth_tests::{add_grace, get_with, sign_in};
+use crate::browser_tests::{browser, page, post_form, post_with_csrf};
 use crate::compat_test_client::{get as hf_get, hf};
 use crate::lifecycle_tests::{audit_count, fetch, is_problem, push, req, users, Users};
-use crate::settings_tests::{get_page, post, session_for, Browser};
-use crate::tests::{cookie_of, fixture, send, text_of, Fixture, HTML, PASSWORD};
+use crate::settings_tests::session_for;
+use crate::tests::{complete_setup, fixture, send, Fixture, HTML, PASSWORD};
 
 /// Addresses that show something of the public model `ada/m`, or that list models.
 const PAGES: [&str; 8] = [
@@ -55,20 +56,6 @@ async fn closed() -> Users {
     let u = public_model().await;
     set(&u.fx, "anonymous_browsing", "off").await;
     u
-}
-
-/// `handle`'s browser, with a CSRF value.
-async fn browser_of(fx: &Fixture, handle: &str) -> Browser {
-    let cookie = session_for(fx, handle, PASSWORD).await;
-    let page = send(
-        &fx.app,
-        get_with("/settings/profile", Some(&cookie), Some(HTML)),
-    )
-    .await;
-    Browser {
-        csrf: cookie_of(&page).unwrap(),
-        cookie,
-    }
 }
 
 #[tokio::test]
@@ -184,24 +171,24 @@ async fn an_unknown_stored_value_closes_the_instance() {
 #[tokio::test]
 async fn an_administrator_closes_and_opens_the_instance_from_the_overview() {
     let u = public_model().await;
-    let browser = browser_of(&u.fx, "ada").await;
+    let ada = browser(&u.fx, "ada").await;
     let off = [("default_visibility", "internal")];
-    let saved = post(&u.fx, &browser, "/admin/settings", &off).await;
-    assert_eq!(saved.status(), StatusCode::SEE_OTHER);
-    assert_eq!(saved.headers()[header::LOCATION], "/admin?saved=1");
+    let (status, location, _) = post_form(&u.fx, &ada, "/admin/settings", &off).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(location, "/admin?saved=1");
     let (status, _) = req(&u.fx, "GET", "/api/v1/models/ada/m", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let page = text_of(get_page(&u.fx, &browser, "/admin?saved=1").await).await;
+    let (_, page) = page(&u.fx, &ada, "/admin?saved=1").await;
     assert!(page.contains("Access settings saved."));
     assert!(page.contains("<option value=\"internal\" selected>"));
 
-    post(&u.fx, &browser, "/admin/settings", &off).await;
+    post_form(&u.fx, &ada, "/admin/settings", &off).await;
     assert_eq!(audit_count(&u.fx, "instance.access").await, 1);
     let on = [
         ("default_visibility", "internal"),
         ("anonymous_access", "on"),
     ];
-    post(&u.fx, &browser, "/admin/settings", &on).await;
+    post_form(&u.fx, &ada, "/admin/settings", &on).await;
     let (status, _) = req(&u.fx, "GET", "/api/v1/models/ada/m", None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(audit_count(&u.fx, "instance.access").await, 2);
@@ -210,29 +197,20 @@ async fn an_administrator_closes_and_opens_the_instance_from_the_overview() {
 #[tokio::test]
 async fn the_settings_form_refuses_others_and_bad_values_and_changes_nothing() {
     let fx = fixture().await;
-    crate::tests::complete_setup(&fx, "ada", PASSWORD).await;
+    complete_setup(&fx, "ada", PASSWORD).await;
     add_grace(&fx).await;
-    let member = browser_of(&fx, "grace").await;
+    let member = browser(&fx, "grace").await;
     let fields = [("default_visibility", "public")];
-    let refused = post(&fx, &member, "/admin/settings", &fields).await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let (status, ..) = post_form(&fx, &member, "/admin/settings", &fields).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 
-    let admin = browser_of(&fx, "ada").await;
-    let forged = Browser {
-        csrf: "forged".to_owned(),
-        cookie: format!("{}; kipu_csrf={}", admin.cookie, admin.csrf),
-    };
-    let request = crate::settings_tests::request(
-        "POST",
-        "/admin/settings",
-        Some(&forged.cookie),
-        Some(HTML),
-        &[("default_visibility", "public"), ("csrf", &forged.csrf)],
-    );
-    assert_eq!(send(&fx.app, request).await.status(), StatusCode::FORBIDDEN);
+    let admin = browser(&fx, "ada").await;
+    let forged = Some("forged");
+    let (status, ..) = post_with_csrf(&fx, &admin, "/admin/settings", &fields, forged).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
     for bad in [&[][..], &[("default_visibility", "gated")][..]] {
-        let refused = post(&fx, &admin, "/admin/settings", bad).await;
-        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        let (status, ..) = post_form(&fx, &admin, "/admin/settings", bad).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
     }
     let meta = &fx.state.meta;
     let browsing = meta.get_setting("anonymous_browsing").await.unwrap();
@@ -258,8 +236,8 @@ async fn a_new_model_takes_the_default_visibility_unless_one_is_named() {
     let body = json!({"namespace": "ada", "name": "third", "visibility": "public"});
     let (_, named) = req(&u.fx, "POST", "/api/v1/models", Some(&u.ada), Some(&body)).await;
     assert_eq!(named["visibility"], "public");
-    let browser = browser_of(&u.fx, "ada").await;
-    let form = text_of(get_page(&u.fx, &browser, "/models/new").await).await;
+    let ada = browser(&u.fx, "ada").await;
+    let (_, form) = page(&u.fx, &ada, "/models/new").await;
     assert!(form.contains("<option value=\"internal\" selected>"));
 }
 

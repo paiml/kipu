@@ -77,6 +77,7 @@ mod model_index;
 mod model_pages;
 mod models;
 mod moves;
+mod new_model_pages;
 mod oidc_accounts;
 mod oidc_checks;
 mod oidc_flow;

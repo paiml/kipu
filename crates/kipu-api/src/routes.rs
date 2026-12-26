@@ -62,6 +62,7 @@ pub fn router(state: AppState) -> Router {
         .merge(crate::browse::routes())
         .merge(crate::model_pages::routes())
         .merge(crate::upload_pages::routes())
+        .merge(crate::new_model_pages::routes())
         .merge(crate::settings_pages::routes())
         .merge(crate::refs::routes())
         .merge(crate::signature_api::routes())

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Model repositories over JSON: creating, getting and listing them, their references, and
-//! `whoami`. Creation is shared with the browser form in `new_model`.
+//! `whoami`. Creation is shared with the browser form in `new_model_pages`.
 
 use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};

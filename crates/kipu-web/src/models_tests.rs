@@ -230,8 +230,9 @@ fn new_model_form_refills_the_name_and_selects_the_visibility() {
     };
     let out = new_model_page(&viewer(), &form).into_string();
     assert!(out.contains("value=\"weights\""));
-    assert_eq!(out.matches("<option").count(), 3);
+    assert_eq!(out.matches("<option").count(), 4);
     assert!(out.contains("<option value=\"public\">Public</option>"));
+    assert!(out.contains("<option value=\"view_only\">View-only</option>"));
     assert!(out.contains("<option value=\"internal\" selected>Internal</option>"));
     assert!(out.contains("<option value=\"private\">Private</option>"));
 }
