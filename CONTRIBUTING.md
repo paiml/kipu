@@ -22,7 +22,7 @@ make cov       # line coverage, 95 percent floor
 make deny      # cargo-deny: advisories, licenses, bans, sources
 ```
 
-Install pmat once with `cargo install pmat --locked`.
+Use the pmat version that CI pins in `scripts/ci-tools.sh`, because another version runs other checks: `cargo install pmat --locked --version 3.48.3`.
 
 The quality bar:
 

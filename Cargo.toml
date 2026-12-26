@@ -94,6 +94,13 @@ lto = "thin"
 codegen-units = 1
 strip = true
 
+# Line numbers are enough for a backtrace. Full debug data makes builds larger and slower to link.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = 0
+
 # Password hashing is slow by design, and many times slower without optimization. Nearly every API
 # test signs someone in, so the hashing crates are optimized in development and test builds too.
 [profile.dev.package.argon2]

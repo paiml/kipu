@@ -5,14 +5,13 @@
 //! upload, an invitation, two owners, the pages and the export. A test that fails here shows a
 //! real hole and is left failing on purpose.
 
-use std::path::PathBuf;
-use std::process::Command;
-
 use axum::http::StatusCode;
 use kipu_core::wire::{FileDecl, PreuploadRequest};
 use kipu_core::{timestamp, Digest, EntityId, OrgRole, RepoRole};
 use kipu_meta::{NewAccount, OrgProfile, Subject};
 use serde_json::{json, Value};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+use sqlx::{AssertSqlSafe, Connection};
 
 use crate::access_tests::{account, create_in, join, push_to, token_with, FULL};
 use crate::auth_tests::{
@@ -131,48 +130,66 @@ async fn pseudonym_of(fx: &Fixture, id: EntityId) -> String {
     fx.state.meta.get_account(id).await.unwrap().unwrap().handle
 }
 
-/// Run one SQL statement on the database file of `fx` with the `sqlite3` command line tool.
-fn sqlite(fx: &Fixture, sql: &str) -> String {
-    let path: PathBuf = fx.data_dir().join(DATABASE_FILE);
-    let output = Command::new("sqlite3")
-        .arg(&path)
-        .arg(sql)
-        .output()
-        .expect("sqlite3 must be installed to search the database");
-    String::from_utf8_lossy(&output.stdout).into_owned()
+/// Read the database file of `fx` through a connection of its own. Each row of `sql` is one text.
+async fn sqlite(fx: &Fixture, sql: String) -> Vec<String> {
+    let options = SqliteConnectOptions::new()
+        .filename(fx.data_dir().join(DATABASE_FILE))
+        .read_only(true);
+    let mut connection = SqliteConnection::connect_with(&options).await.unwrap();
+    sqlx::query_scalar(AssertSqlSafe(sql))
+        .fetch_all(&mut connection)
+        .await
+        .unwrap()
 }
 
 /// The number that a single-value query returns.
-fn count(fx: &Fixture, sql: &str) -> i64 {
-    sqlite(fx, sql).trim().parse().unwrap_or(-1)
+async fn count(fx: &Fixture, sql: &str) -> i64 {
+    let rows = sqlite(fx, format!("SELECT CAST(({sql}) AS TEXT)")).await;
+    rows[0].parse().unwrap()
 }
 
 /// The highest id of the audit log, so that only later events are searched.
-fn last_audit_id(fx: &Fixture) -> i64 {
-    count(fx, "SELECT COALESCE(MAX(id), 0) FROM audit_events")
+async fn last_audit_id(fx: &Fixture) -> i64 {
+    count(fx, "SELECT COALESCE(MAX(id), 0) FROM audit_events").await
 }
 
 /// The names of the tables of the database.
-fn table_names(fx: &Fixture) -> Vec<String> {
+async fn table_names(fx: &Fixture) -> Vec<String> {
     let sql = "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'";
-    sqlite(fx, sql).lines().map(str::to_owned).collect()
+    sqlite(fx, sql.to_owned()).await
+}
+
+/// Every row of `table` that meets `condition` as one text: each column as an SQL literal, which
+/// writes text as it is and bytes in hex.
+async fn dump(fx: &Fixture, table: &str, condition: &str) -> Vec<String> {
+    let columns = sqlite(
+        fx,
+        format!("SELECT 'quote(\"' || name || '\")' FROM pragma_table_info('{table}')"),
+    )
+    .await;
+    assert!(!columns.is_empty(), "{table} has no columns");
+    let row = columns.join(" || ',' || ");
+    sqlite(
+        fx,
+        format!("SELECT {row} FROM \"{table}\" WHERE {condition}"),
+    )
+    .await
 }
 
 /// The tables that still hold the old handle, name or email, in text or in hex. Each table is
-/// dumped in full, except the audit events with an id up to `after_audit`, which were written
+/// searched in full, except the audit events with an id up to `after_audit`, which were written
 /// before the erasure and are exempt.
-fn leaking_tables(fx: &Fixture, after_audit: i64) -> Vec<String> {
+async fn leaking_tables(fx: &Fixture, after_audit: i64) -> Vec<String> {
     let hex = hex::encode(NEEDLE);
     let mut leaks = Vec::new();
-    for table in table_names(fx) {
-        let text = if table == "audit_events" {
-            let sql = format!("SELECT * FROM audit_events WHERE id > {after_audit}");
-            sqlite(fx, &sql)
+    for table in table_names(fx).await {
+        let condition = if table == "audit_events" {
+            format!("id > {after_audit}")
         } else {
-            sqlite(fx, &format!(".dump {table}"))
+            "true".to_owned()
         };
-        let lower = text.to_lowercase();
-        if lower.contains(NEEDLE) || lower.contains(&hex) {
+        let text = dump(fx, &table, &condition).await.join("\n").to_lowercase();
+        if text.contains(NEEDLE) || text.contains(&hex) {
             leaks.push(table);
         }
     }
@@ -194,25 +211,26 @@ async fn page_names_victim(fx: &Fixture, who: Option<&Browser>, path: &str) -> b
 }
 
 /// The number of audit events of one action.
-fn audit_count(fx: &Fixture, action: &str) -> i64 {
+async fn audit_count(fx: &Fixture, action: &str) -> i64 {
     count(
         fx,
         &format!("SELECT COUNT(*) FROM audit_events WHERE action = '{action}'"),
     )
+    .await
 }
 
 #[tokio::test]
 async fn no_table_keeps_the_old_handle_name_or_email_after_an_erasure() {
     let (fx, victim, _) = victim_world().await;
     delete_model(&fx, &victim).await;
-    let control = leaking_tables(&fx, 0);
+    let control = leaking_tables(&fx, 0).await;
     assert!(
         control.contains(&"accounts".to_owned()),
         "the scan misses the accounts"
     );
-    let before = last_audit_id(&fx);
+    let before = last_audit_id(&fx).await;
     assert_eq!(erase_victim(&fx, &victim).await, StatusCode::OK);
-    let leaks = leaking_tables(&fx, before);
+    let leaks = leaking_tables(&fx, before).await;
     assert!(leaks.is_empty(), "the old name is still in: {leaks:?}");
 }
 
@@ -221,9 +239,9 @@ async fn a_token_of_another_person_limited_to_the_old_handle_stays_limited_witho
     let (fx, victim, ada) = victim_world().await;
     delete_model(&fx, &victim).await;
     token_with(&fx, ada, &["models:read"], &[VICTIM]).await;
-    let before = last_audit_id(&fx);
+    let before = last_audit_id(&fx).await;
     assert_eq!(erase_victim(&fx, &victim).await, StatusCode::OK);
-    let leaks = leaking_tables(&fx, before);
+    let leaks = leaking_tables(&fx, before).await;
     assert!(leaks.is_empty(), "the old name is still in: {leaks:?}");
     let limits = fx.state.meta.list_tokens(&ada.to_string()).await.unwrap();
     assert!(limits
@@ -291,7 +309,7 @@ async fn the_erased_persons_token_session_and_password_stop_working() {
 async fn two_erasures_at_once_erase_once_and_never_fail() {
     let (fx, victim, _) = victim_world().await;
     delete_model(&fx, &victim).await;
-    let before = last_audit_id(&fx);
+    let before = last_audit_id(&fx).await;
     let (first, second) = tokio::join!(
         send(&fx.app, erase_request(&victim.browser)),
         send(&fx.app, erase_request(&victim.browser))
@@ -302,8 +320,8 @@ async fn two_erasures_at_once_erase_once_and_never_fail() {
         "{statuses:?}"
     );
     assert_eq!(statuses.iter().filter(|s| **s == StatusCode::OK).count(), 1);
-    assert_eq!(audit_count(&fx, "account.erase"), 1);
-    let leaks = leaking_tables(&fx, before);
+    assert_eq!(audit_count(&fx, "account.erase").await, 1);
+    let leaks = leaking_tables(&fx, before).await;
     assert!(leaks.is_empty(), "the old name is still in: {leaks:?}");
 }
 
@@ -320,7 +338,7 @@ async fn the_person_and_an_administrator_erasing_at_once_erase_once() {
         !statuses.contains(&StatusCode::INTERNAL_SERVER_ERROR),
         "{statuses:?}"
     );
-    assert_eq!(audit_count(&fx, "account.erase"), 1, "{statuses:?}");
+    assert_eq!(audit_count(&fx, "account.erase").await, 1, "{statuses:?}");
 }
 
 #[tokio::test]
@@ -380,11 +398,11 @@ async fn an_upload_open_before_the_erasure_expires_with_it() {
          AND expires_at > strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
         victim.id
     );
-    assert!(count(&fx, &sql) > 0, "no upload was opened");
+    assert!(count(&fx, &sql).await > 0, "no upload was opened");
     delete_model(&fx, &victim).await;
     assert_eq!(erase_victim(&fx, &victim).await, StatusCode::OK);
     assert_eq!(
-        count(&fx, &sql),
+        count(&fx, &sql).await,
         0,
         "an upload of the erased person can still go on"
     );
@@ -410,9 +428,13 @@ async fn an_invitation_to_the_erased_person_is_gone_and_cannot_be_accepted() {
         "SELECT COUNT(*) FROM org_invitations WHERE account_id = '{}'",
         victim.id
     );
-    assert_eq!(count(&fx, &sql), 1);
+    assert_eq!(count(&fx, &sql).await, 1);
     assert_eq!(erase_victim(&fx, &victim).await, StatusCode::OK);
-    assert_eq!(count(&fx, &sql), 0, "the invitation survived the erasure");
+    assert_eq!(
+        count(&fx, &sql).await,
+        0,
+        "the invitation survived the erasure"
+    );
     let (status, _) = call(
         &fx,
         api(
@@ -445,7 +467,8 @@ async fn an_organization_with_two_owners_keeps_its_owner_and_drops_the_name() {
         &fx,
         "SELECT COUNT(*) FROM memberships m JOIN orgs o ON o.id = m.org_id \
          WHERE o.namespace = 'twin' AND m.role = 'owner'",
-    );
+    )
+    .await;
     assert_eq!(owners, 1);
 }
 
