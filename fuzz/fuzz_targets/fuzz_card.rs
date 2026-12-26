@@ -9,9 +9,27 @@ use kipu_core::card::parse_card;
 use kipu_core::formats::{detect, summarize_safetensors};
 use libfuzzer_sys::fuzz_target;
 
-/// Whether the text of a tag has an attribute named `on...`.
+/// The text of a tag without its quoted values. The sanitizer writes a value as `="..."` and
+/// escapes a quote inside it, so a value ends at the next quote. Without one, the rest is kept.
+fn without_values(tag: &str) -> String {
+    let mut names = String::new();
+    let mut rest = tag;
+    while let Some((name, value)) = rest.split_once("=\"") {
+        names.push_str(name);
+        names.push_str("= ");
+        rest = value.split_once('"').map_or(value, |(_, after)| after);
+    }
+    names.push_str(rest);
+    names
+}
+
+/// Whether the text of a tag has an attribute named `on...`. Words inside a value, for example in
+/// the `alt` text of an image, are not attributes.
 fn has_event_attribute(tag: &str) -> bool {
-    tag.split_whitespace().skip(1).any(|part| part.starts_with("on") && part.contains('='))
+    without_values(tag)
+        .split_whitespace()
+        .skip(1)
+        .any(|part| part.starts_with("on") && part.contains('='))
 }
 
 fuzz_target!(|data: &[u8]| {

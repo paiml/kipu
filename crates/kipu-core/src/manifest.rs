@@ -20,6 +20,9 @@ const FORMAT: u32 = 1;
 const MAX_INTEGER: u64 = (1 << 53) - 1;
 /// Upper bound on the canonical size of `provenance`, in bytes.
 const MAX_PROVENANCE_BYTES: usize = 64 * 1024;
+/// The start of the object keys that `serde_json` keeps for itself. It reads some of them as markers,
+/// depending on their place and on the features of the build.
+const RESERVED_KEY_PREFIX: &str = "$serde_json::private::";
 /// The only detached-signature algorithm.
 const ALG_ED25519: &str = "ed25519";
 /// Radix for the lower-case hex digits of `\u00XX` escapes, as RFC 8785 requires.
@@ -125,7 +128,16 @@ impl From<Signature> for SignatureWire {
 
 impl Manifest {
     /// Canonical bytes: sorted keys, no whitespace, entries sorted by path.
+    /// Bytes that the reader would not take back are refused, such as provenance nested too deep.
     pub fn to_canonical_bytes(&self) -> Result<Vec<u8>> {
+        let bytes = self.encode()?;
+        Self::from_canonical_bytes(&bytes)
+            .map_err(|err| CoreError::ManifestNotReadBack(err.to_string()))?;
+        Ok(bytes)
+    }
+
+    /// The canonical writer alone, which the reader compares its input with.
+    fn encode(&self) -> Result<Vec<u8>> {
         self.validate()?;
         let mut sorted = self.clone();
         sorted.entries.sort_by(|a, b| a.path.cmp(&b.path));
@@ -145,7 +157,7 @@ impl Manifest {
         let value: Value = serde_json::from_slice(bytes).map_err(|err| refuse(err.to_string()))?;
         let manifest = Self::decode(value)?;
         check_sorted(&manifest.entries)?;
-        if manifest.to_canonical_bytes()? != bytes {
+        if manifest.encode()? != bytes {
             return Err(refuse(
                 "bytes differ from the canonical encoding (whitespace, key order or escaping)",
             ));
@@ -154,7 +166,15 @@ impl Manifest {
     }
 
     /// Accept valid manifest JSON in any spelling and return the canonical manifest.
+    /// New manifests come in here, so reserved provenance keys are refused here and not by the
+    /// reader: a stored manifest that has one still loads.
     pub fn from_value(value: Value) -> Result<Self> {
+        // The whole value, because the derived reader also takes a manifest spelled as an array.
+        if holds_reserved_key(&value) {
+            return Err(refuse(format!(
+                "provenance must not hold a key that starts with {RESERVED_KEY_PREFIX}"
+            )));
+        }
         let bytes = Self::decode(value)?.to_canonical_bytes()?;
         Self::from_canonical_bytes(&bytes)
     }
@@ -248,6 +268,17 @@ fn check_provenance(provenance: Option<&Value>) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// Whether any object inside `value` has a key that starts with the reserved prefix.
+fn holds_reserved_key(value: &Value) -> bool {
+    match value {
+        Value::Array(items) => items.iter().any(holds_reserved_key),
+        Value::Object(map) => map
+            .iter()
+            .any(|(key, item)| key.starts_with(RESERVED_KEY_PREFIX) || holds_reserved_key(item)),
+        _ => false,
+    }
 }
 
 fn check_sorted(entries: &[Entry]) -> Result<()> {
