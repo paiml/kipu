@@ -45,8 +45,34 @@ fn user(handle: &str, admin: bool, is_self: bool) -> UserRow<'_> {
     }
 }
 
+fn access() -> AccessView {
+    AccessView {
+        anonymous: true,
+        default_visibility: Visibility::Internal,
+        saved: false,
+    }
+}
+
+#[test]
+fn the_access_form_shows_the_stored_settings_and_says_when_they_were_saved() {
+    let retention = RetentionView::default();
+    let shown =
+        |view: AccessView| overview_page(&admin(), &stats(), view, &retention, None).into_string();
+    let open = shown(access());
+    assert!(open.contains("action=\"/admin/settings\"") && open.contains(" checked"));
+    assert!(open.contains("<option value=\"internal\" selected>"));
+    assert!(!open.contains("Access settings saved."));
+    let closed = shown(AccessView {
+        anonymous: false,
+        saved: true,
+        ..access()
+    });
+    assert!(!closed.contains(" checked"));
+    assert!(closed.contains("Access settings saved."));
+}
+
 fn overview(retention: &RetentionView<'_>) -> String {
-    overview_page(&admin(), &stats(), retention, None).into_string()
+    overview_page(&admin(), &stats(), access(), retention, None).into_string()
 }
 
 #[test]
@@ -87,7 +113,14 @@ fn the_retention_panel_shows_the_configured_values_and_notice_links() {
 }
 
 fn overview_with_sign_in(external: Option<&ExternalSignInView<'_>>) -> String {
-    overview_page(&admin(), &stats(), &RetentionView::default(), external).into_string()
+    overview_page(
+        &admin(),
+        &stats(),
+        access(),
+        &RetentionView::default(),
+        external,
+    )
+    .into_string()
 }
 
 #[test]
@@ -159,7 +192,13 @@ fn audit_events_kept_for_good_and_a_single_day_are_worded_plainly() {
 fn every_page_has_the_four_tabs_with_the_current_one_marked() {
     let pages = [
         (
-            overview_page(&admin(), &stats(), &RetentionView::default(), None),
+            overview_page(
+                &admin(),
+                &stats(),
+                access(),
+                &RetentionView::default(),
+                None,
+            ),
             "/admin",
         ),
         (

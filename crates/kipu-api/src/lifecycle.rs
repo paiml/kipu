@@ -72,7 +72,7 @@ pub(crate) async fn apply_update(
         .map_err(|refusal| refusal.into_api(state))?;
     let principal = api_principal(state, auth)?;
     if let Some(text) = request.visibility.as_deref() {
-        let wanted = parse_visibility(Some(text)).map_err(|failure| failure.into_api(state))?;
+        let wanted = parse_visibility(text).map_err(|failure| failure.into_api(state))?;
         change_visibility(state, &principal, &mut repo, wanted).await?;
     }
     Ok(summary_of(state, &repo).await)

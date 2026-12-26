@@ -40,7 +40,8 @@ const SETUP_FAILED: &str = "Setup could not be completed. Check the server log a
 
 /// The complete router. Layers run outermost first: the request counter, the notices scope,
 /// security headers, then the setup gate, then authentication, so authentication never runs while
-/// the instance is locked. The notices scope is outside every layer below it, so that the footer
+/// the instance is locked. After authentication, a visitor is turned away when anonymous browsing is
+/// off. The notices scope is outside every layer below it, so that the footer
 /// also shows on the locked page and on the not-found answer. The request counter is outside all
 /// of them, so that it counts every answer.
 pub fn router(state: AppState) -> Router {
@@ -50,10 +51,7 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(healthz))
         .route("/static/{*path}", get(static_asset))
         .route("/_design", get(design_page))
-        .route("/unlock", get(unlock_form).post(unlock_submit))
-        .route("/setup", post(setup_submit))
-        .route("/login", get(login::login_form).post(login::login_submit))
-        .route("/logout", post(login::logout))
+        .merge(entry_routes())
         .merge(settings::routes())
         .merge(crate::privacy_pages::routes())
         .merge(tokens::routes())
@@ -89,6 +87,10 @@ pub fn router(state: AppState) -> Router {
             state.clone(),
             crate::api_csrf::require_csrf_for_sessions,
         ))
+        .layer(from_fn_with_state(
+            state.clone(),
+            crate::instance_access::require_sign_in,
+        ))
         .layer(from_fn_with_state(state.clone(), authenticate))
         .layer(from_fn_with_state(
             state.clone(),
@@ -102,6 +104,15 @@ pub fn router(state: AppState) -> Router {
             crate::metrics::count_requests,
         ))
         .with_state(state)
+}
+
+/// The ways in: first-run setup, signing in and signing out.
+fn entry_routes() -> Router<AppState> {
+    Router::new()
+        .route("/unlock", get(unlock_form).post(unlock_submit))
+        .route("/setup", post(setup_submit))
+        .route("/login", get(login::login_form).post(login::login_submit))
+        .route("/logout", post(login::logout))
 }
 
 /// Run the rest of the request inside the notices scope, so that every page rendered for it,

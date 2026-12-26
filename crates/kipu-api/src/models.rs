@@ -21,6 +21,7 @@ use crate::audience::audience_of;
 use crate::auth::{Auth, Principal};
 use crate::catalog::Filters;
 use crate::config::DEFAULT_STORAGE;
+use crate::instance_access::default_visibility;
 use crate::problem::{Problem, ProblemKind};
 use crate::repo_auth::{
     actor_of, api_problem, authorize, grant_of, owns_namespace, store_failed, token_permits,
@@ -33,7 +34,7 @@ use crate::state::AppState;
 const DEFAULT_LIMIT: u32 = 50;
 const MAX_LIMIT: u32 = 200;
 /// Visibilities a repository can be created with.
-const CREATABLE: [Visibility; 4] = [
+pub(crate) const CREATABLE: [Visibility; 4] = [
     Visibility::Public,
     Visibility::ViewOnly,
     Visibility::Internal,
@@ -68,10 +69,7 @@ pub(crate) enum CreateFailure {
 }
 
 /// Parse a visibility keyword; `gated` cannot be chosen yet.
-pub(crate) fn parse_visibility(text: Option<&str>) -> Result<Visibility, CreateFailure> {
-    let Some(text) = text else {
-        return Ok(Visibility::Private);
-    };
+pub(crate) fn parse_visibility(text: &str) -> Result<Visibility, CreateFailure> {
     text.parse::<Visibility>()
         .ok()
         .filter(|v| CREATABLE.contains(v))
@@ -79,6 +77,22 @@ pub(crate) fn parse_visibility(text: Option<&str>) -> Result<Visibility, CreateF
             field: "visibility",
             message: "Choose public, view_only, internal or private.".to_owned(),
         })
+}
+
+/// The visibility named in a request, or the default of the instance.
+async fn visibility_choice(
+    state: &AppState,
+    requested: Option<&str>,
+) -> Result<Visibility, CreateFailure> {
+    match requested {
+        Some(text) => parse_visibility(text),
+        None => default_visibility(state.meta.as_ref())
+            .await
+            .map_err(|err| {
+                tracing::error!(error = %err, "reading the default visibility failed");
+                CreateFailure::Internal
+            }),
+    }
 }
 
 /// Create a repository for `principal` and record it in the audit log.
@@ -100,7 +114,7 @@ pub(crate) async fn create_repo_for(
         field: "name",
         message: err.to_string(),
     })?;
-    let visibility = parse_visibility(visibility)?;
+    let visibility = visibility_choice(state, visibility).await?;
     let storage = storage_choice(state, storage)?;
     let repo = insert_repo(state, &namespace, name, visibility, storage).await?;
     grant_to_creator(state, principal, &repo).await?;

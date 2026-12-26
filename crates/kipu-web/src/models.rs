@@ -9,20 +9,13 @@ use maud::{html, Markup};
 
 use crate::components::{
     banner, blank_slate, box_panel, command_snippet, hidden_input, page_title, select_field,
-    submit_button, text_field, BannerKind, ButtonVariant, Field, SelectField,
+    submit_button, text_field, BannerKind, ButtonVariant, Field, SelectField, VISIBILITY_CHOICES,
 };
 use crate::dates::time_text;
 use crate::icons;
 use crate::layout::{page_for, Viewer};
 use crate::model_chrome::{model_header, Section};
 use crate::trust::{revision_trust, signature_badge, RevisionTrust};
-
-/// Visibility choices of the new-model form, as `(keyword, label)` pairs.
-const CREATE_CHOICES: [(&str, &str); 3] = [
-    ("public", "Public"),
-    ("internal", "Internal"),
-    ("private", "Private"),
-];
 
 /// Byte size of each unit `human_size` can print, smallest first, with its label.
 const SIZE_UNITS: [(u64, &str); 6] = [
@@ -52,7 +45,7 @@ pub struct NewModelForm<'a> {
     pub owner: &'a str,
     /// Model name to put back in the field.
     pub name: &'a str,
-    /// Selected visibility keyword: `public`, `internal` or `private`.
+    /// Selected visibility keyword, one of [`VISIBILITY_CHOICES`].
     pub visibility: &'a str,
     /// Storage backends the viewer may choose from. The storage select appears only when there
     /// is more than one.
@@ -256,7 +249,7 @@ fn visibility_field(form: &NewModelForm<'_>) -> Markup {
         id: "visibility",
         label: "Visibility",
         name: "visibility",
-        options: &CREATE_CHOICES,
+        options: &VISIBILITY_CHOICES,
         selected: Some(form.visibility),
         hint: None,
         error: None,

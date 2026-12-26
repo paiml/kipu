@@ -17,6 +17,7 @@ use serde_json::json;
 
 use crate::config::Config;
 use crate::csrf::random_token;
+use crate::instance_access::InstanceAccess;
 use crate::password::hash_password;
 use crate::validate::{self, FieldError, OrgCreation};
 
@@ -132,7 +133,7 @@ impl SetupAnswers {
             handle,
             password,
             base_url,
-            anonymous_access: false,
+            anonymous_access: true,
             org_creation: OrgCreation::AdminsOnly,
             default_visibility: Visibility::Private,
             source: "bootstrap",
@@ -256,21 +257,14 @@ async fn hash_password_blocking(password: String) -> Result<String, SetupError> 
 
 /// Store the four instance settings that the wizard collects.
 async fn store_settings(meta: &dyn MetadataStore, answers: &SetupAnswers) -> Result<(), MetaError> {
-    let anonymous = if answers.anonymous_access {
-        "true"
-    } else {
-        "false"
+    let access = InstanceAccess {
+        anonymous: answers.anonymous_access,
+        default_visibility: answers.default_visibility,
     };
-    let settings = [
-        ("base_url", answers.base_url.as_str()),
-        ("anonymous_access", anonymous),
-        ("org_creation", answers.org_creation.as_str()),
-        ("default_visibility", answers.default_visibility.as_str()),
-    ];
-    for (key, value) in settings {
-        meta.set_setting(key, value).await?;
-    }
-    Ok(())
+    access.store(meta).await?;
+    meta.set_setting("base_url", &answers.base_url).await?;
+    meta.set_setting("org_creation", answers.org_creation.as_str())
+        .await
 }
 
 /// The audit record for a completed setup. The password is never part of it.
@@ -367,11 +361,11 @@ mod tests {
         assert!(meta.is_setup_complete().await.unwrap());
         assert!(!token_path(dir.path()).exists());
         assert_eq!(
-            meta.get_setting("anonymous_access")
+            meta.get_setting("anonymous_browsing")
                 .await
                 .unwrap()
                 .as_deref(),
-            Some("false")
+            Some("on")
         );
         assert_eq!(
             meta.get_setting("default_visibility")

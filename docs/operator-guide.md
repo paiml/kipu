@@ -10,11 +10,11 @@ This guide is for the person who runs a Kipu instance. For how the system works,
 | --- | --- | --- | --- |
 | Single node | SQLite | Local folder | One workstation or laptop, fully offline. |
 | Team | SQLite or PostgreSQL | S3-compatible or a mounted share, behind a reverse proxy | A lab or company on a private network. |
-| Public | PostgreSQL | S3-compatible, optionally behind a CDN | An open instance with anonymous reads enabled. |
+| Public | PostgreSQL | S3-compatible, optionally behind a CDN | An open instance whose public models anyone can browse. |
 
 Either database works with either kind of storage.
 
-Kipu makes no outbound network request unless the operator configures one (SSO, an S3 endpoint, webhooks). There is no telemetry and no update check by default.
+Kipu makes no outbound network request unless the operator configures one (SSO, an S3 endpoint). There is no telemetry and no update check by default.
 
 ## Packaging
 
@@ -149,7 +149,7 @@ On the first start with an empty data directory:
 1. The server generates a one-time unlock token and writes it to `{data_dir}/secrets/initial-admin-token` with mode 0600. It prints the token once to the startup log. Read it from the log, or from the file while setup is open.
 2. Until setup finishes, every route except the unlock page and `/healthz` answers `503` (`setup-required`). A newly exposed instance cannot be used by a remote visitor.
 3. The first browser visit asks for the token.
-4. A short wizard follows. It creates the first administrator (handle, email and password), confirms the base URL, sets whether anonymous access is on (default off), sets who may create organizations (default: administrators only) and sets the default visibility of new repositories (default: Private).
+4. A short wizard follows. It creates the first administrator (handle, email and password), confirms the base URL, sets whether anonymous access is on (default on, see [Who can browse](#who-can-browse)), sets who may create organizations (default: administrators only) and sets the default visibility of new repositories (default: Private).
 5. On completion the token file is deleted, and the unlock page is disabled for the life of the instance.
 
 Running Kipu on one's own machine uses the same flow with the default loopback address. To move to a team server later, change the bind address and base URL and add a TLS terminator. Data, accounts and repositories carry over unchanged.
@@ -160,6 +160,16 @@ Containers and CI can skip the wizard in either of two ways. Both mark setup com
 
 - `kipu admin bootstrap --handle {handle} --password-file {path}`
 - A `[bootstrap]` section in the configuration, with the same keys (`handle`, `password_file`). See the commented example in `deploy/kipu.example.toml`.
+
+### Who can browse
+
+By default, anyone who can reach the server can browse and download **public** models without signing in, and can see the pages of View-only ones. Internal models need a sign-in, and private models show only to people with a role on them; to anyone else they do not exist.
+
+To make everyone sign in first, open **Administration > Overview** and untick **Allow anonymous access**, or untick it in the setup wizard. This works at once and covers pages, search, the API, downloads and the Hugging Face routes. Browsers are sent to the sign-in page, and programs get `401` until they send an API token. Only the sign-in pages, `/healthz` and the static files of the interface stay open. A model marked Public is then visible to everyone with an account.
+
+The same form sets the **default visibility** of new models, which applies when their creator does not choose one: Public, View-only, Internal or Private. It starts as Private, and changing it leaves existing models as they are.
+
+Both changes are written to the audit log as `instance.access`. Instances set up before this setting took effect stay open to visitors after an upgrade, whatever was chosen in the wizard, so untick the box there if you want everyone to sign in. Their default visibility does take effect with the upgrade.
 
 ### Organizations
 
@@ -408,7 +418,7 @@ Work through this before people outside your team get an address.
 - [ ] Every secret file (`file:` values, the compose secrets, the password files) is readable only by the user that needs it, and is not in version control.
 - [ ] There is an administrator with a password, not only accounts from a sign-in service, so that you can get in when that service is down.
 - [ ] `[retention]`, `[notices]` and the abuse contact are set, so that the footer and **Report content** lead somewhere.
-- [ ] The choices of the setup wizard are the ones you want: anonymous access (off by default), who may create organizations (administrators only by default) and the default visibility of new repositories (Private by default).
+- [ ] The choices of the setup wizard are the ones you want: anonymous access (on by default, so public models are open to anyone who can reach the server), who may create organizations (administrators only by default) and the default visibility of new repositories (Private by default).
 - [ ] `[gc] automatic` is a decision you made on purpose. With `false`, someone runs `kipu gc --confirm` or uses the Maintenance page.
 - [ ] Backups run on a schedule, the files are copied after the database backup, and a restore into a scratch database has been tried.
 - [ ] `kipu fsck --quick` runs on a schedule, and `kipu healthcheck` or an HTTP probe on `/healthz` watches the instance.

@@ -7,6 +7,7 @@ pub mod admin;
 mod admin_access;
 mod admin_data_pages;
 mod admin_roles;
+mod admin_settings;
 mod admin_storage;
 pub mod auth;
 pub mod blob_locks;
@@ -64,6 +65,7 @@ mod fsck;
 mod gc;
 mod history;
 mod identity_pages;
+mod instance_access;
 mod job_pages;
 mod jobs_api;
 mod key_pages;
@@ -146,6 +148,8 @@ mod fsck_tests;
 mod gc_fault_tests;
 #[cfg(test)]
 mod gc_tests;
+#[cfg(test)]
+mod instance_access_tests;
 #[cfg(test)]
 mod job_pages_tests;
 #[cfg(test)]

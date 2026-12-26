@@ -25,7 +25,8 @@ pub struct CreateModelRequest {
     pub namespace: String,
     /// Repository name.
     pub name: String,
-    /// Visibility keyword: `public`, `internal` or `private`. Defaults to `private`.
+    /// Visibility keyword: `public`, `view_only`, `internal` or `private`. The default of the
+    /// instance applies when it is absent.
     #[serde(default)]
     pub visibility: Option<String>,
     /// Storage backend name from the server configuration. The server default applies when

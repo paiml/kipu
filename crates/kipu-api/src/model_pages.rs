@@ -31,6 +31,7 @@ use crate::config::DEFAULT_STORAGE;
 use crate::csrf;
 use crate::history::{self, HistoryError};
 use crate::http::{html_response, html_with_optional_cookie, respond_problem};
+use crate::instance_access::default_visibility;
 use crate::models::{create_repo_for, default_head, CreateFailure};
 use crate::problem::ProblemKind;
 use crate::repo_auth::{actor_of, authorize, check_repo, grant_of, Refusal};
@@ -152,6 +153,10 @@ async fn new_form(
         Ok(principal) => principal,
         Err(response) => return response,
     };
+    let visibility = match default_visibility(state.meta.as_ref()).await {
+        Ok(visibility) => visibility,
+        Err(err) => return store_failure(&state, &uri, &headers, &err),
+    };
     let (csrf, set_cookie) = csrf::csrf_for_page(&headers);
     let viewer = principal.viewer(&csrf);
     let owners = owner_choices(&state, &principal).await;
@@ -162,7 +167,7 @@ async fn new_form(
         owners: &owner_names,
         owner: &principal.account.handle,
         name: "",
-        visibility: "private",
+        visibility: visibility.as_str(),
         storages: &storages,
         storage: DEFAULT_STORAGE,
         csrf: &csrf,

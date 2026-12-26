@@ -17,7 +17,7 @@ use kipu_core::EntityId;
 use kipu_meta::{Account, AccountState, MetaError, NewAccount};
 use kipu_web::account::FormNotice;
 use kipu_web::admin::{
-    audit_page, overview_page, users_page, AuditRow, ExternalSignInView, NewUserValues,
+    audit_page, overview_page, users_page, AccessView, AuditRow, ExternalSignInView, NewUserValues,
     RetentionView, Standing, StatsView, UserRow,
 };
 use kipu_web::dates::human_date;
@@ -31,6 +31,7 @@ use crate::auth::{Auth, Principal};
 use crate::config::Config;
 use crate::csrf;
 use crate::http::{html_with_optional_cookie, respond_problem, see_other_with_cookies};
+use crate::instance_access::InstanceAccess;
 use crate::oidc_settings::NewPeople;
 use crate::problem::ProblemKind;
 use crate::settings::{
@@ -56,6 +57,7 @@ const HANDLE_TAKEN: &str = "That handle is already taken.";
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/admin", get(overview))
+        .route("/admin/settings", post(crate::admin_settings::save))
         .route("/admin/users", get(users).post(add_user))
         .route("/admin/users/{handle}/admin", post(change_role))
         .route("/admin/users/{handle}/access", post(change_access))
@@ -87,10 +89,17 @@ pub(crate) fn admin_principal(
     ))
 }
 
-/// `GET /admin`: the instance totals.
+/// Query of the overview: `saved=1` after the access settings were stored.
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct OverviewQuery {
+    saved: Option<String>,
+}
+
+/// `GET /admin`: the instance totals and the access settings.
 pub(crate) async fn overview(
     State(state): State<AppState>,
     Extension(auth): Extension<Auth>,
+    Query(query): Query<OverviewQuery>,
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
@@ -100,6 +109,10 @@ pub(crate) async fn overview(
     };
     let totals = match state.meta.system_stats().await {
         Ok(totals) => totals,
+        Err(err) => return store_failure(&state, &uri, &headers, &err),
+    };
+    let access = match InstanceAccess::load(state.meta.as_ref()).await {
+        Ok(access) => access,
         Err(err) => return store_failure(&state, &uri, &headers, &err),
     };
     let view = StatsView {
@@ -117,6 +130,11 @@ pub(crate) async fn overview(
     let html = overview_page(
         &principal.viewer(&csrf),
         &view,
+        AccessView {
+            anonymous: access.anonymous,
+            default_visibility: access.default_visibility,
+            saved: query.saved.as_deref() == Some("1"),
+        },
         &retention,
         external.as_ref(),
     )

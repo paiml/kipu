@@ -3,12 +3,13 @@
 //! the storage backends and the audit log. They share one title and one row of tabs, and an
 //! instance administrator reaches them from the account menu.
 
+use kipu_core::Visibility;
 use maud::{html, Markup};
 
 use crate::account::{notice_banners, with_error, FormNotice};
 use crate::components::{
-    blank_slate, box_panel, checkbox_field, hidden_input, page_title, tabs, text_field,
-    CheckboxField, Field, Tab,
+    blank_slate, box_panel, checkbox_field, hidden_input, page_title, select_field, submit_button,
+    tabs, text_field, ButtonVariant, CheckboxField, Field, SelectField, Tab, VISIBILITY_CHOICES,
 };
 use crate::icons;
 use crate::layout::{page_for, Viewer};
@@ -82,6 +83,17 @@ pub struct UserRow<'a> {
     pub is_self: bool,
     /// Whether the account can be used.
     pub standing: Standing,
+}
+
+/// The access settings of the instance, as the form on the overview shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AccessView {
+    /// Whether visitors may browse public models without signing in.
+    pub anonymous: bool,
+    /// Visibility of a new model when its creator names none.
+    pub default_visibility: Visibility,
+    /// Whether the settings were just stored, which shows a message.
+    pub saved: bool,
 }
 
 /// Retention settings and notice links shown read-only on the overview.
@@ -213,15 +225,32 @@ pub(crate) fn plural(count: u64, one: &'static str, many: &'static str) -> &'sta
     }
 }
 
-/// The overview: one tile per total, then the retention and notices panel and the external
-/// sign-in panel. `external` is `None` when no external sign-in service is configured.
+/// The overview: one tile per total, then the access form, the retention and notices panel and the
+/// external sign-in panel. `external` is `None` when no external sign-in service is configured.
 #[must_use]
 pub fn overview_page(
     viewer: &Viewer<'_>,
     stats: &StatsView,
+    access: AccessView,
     retention: &RetentionView<'_>,
     external: Option<&ExternalSignInView<'_>>,
 ) -> Markup {
+    let saved = FormNotice {
+        success: access.saved.then_some("Access settings saved."),
+        errors: &[],
+    };
+    let body = html! {
+        (notice_banners(&saved, &[]))
+        (stat_grid(stats))
+        (access_panel(viewer, access))
+        (retention_panel(retention))
+        (external_panel(external))
+    };
+    admin_page(viewer, AdminTab::Overview, "Overview", &body)
+}
+
+/// One tile per total.
+fn stat_grid(stats: &StatsView) -> Markup {
     let storage = human_size(stats.storage_bytes);
     let tiles = [
         ("Models", stats.models.to_string(), "Not deleted".to_owned()),
@@ -254,7 +283,7 @@ pub fn overview_page(
             "Can be restored".to_owned(),
         ),
     ];
-    let body = html! {
+    html! {
         ul class="stat-grid" {
             @for (label, value, note) in &tiles {
                 li class="stat" {
@@ -264,10 +293,34 @@ pub fn overview_page(
                 }
             }
         }
-        (retention_panel(retention))
-        (external_panel(external))
+    }
+}
+
+/// The form for anonymous browsing and the visibility of new models.
+fn access_panel(viewer: &Viewer<'_>, access: AccessView) -> Markup {
+    let body = html! {
+        form method="post" action="/admin/settings" {
+            (hidden_input("csrf", viewer.csrf))
+            (checkbox_field(&CheckboxField {
+                id: "anonymous_access",
+                label: "Allow anonymous access",
+                name: "anonymous_access",
+                checked: access.anonymous,
+                hint: Some("Visitors can browse public models without signing in. Untick the box to make everyone sign in first."),
+            }))
+            (select_field(&SelectField {
+                id: "default_visibility",
+                label: "Default visibility for new repositories",
+                name: "default_visibility",
+                options: &VISIBILITY_CHOICES,
+                selected: Some(access.default_visibility.as_str()),
+                hint: Some("Used when the creator does not choose one. Existing models keep theirs."),
+                error: None,
+            }))
+            (submit_button(ButtonVariant::Primary, "Save access settings"))
+        }
     };
-    admin_page(viewer, AdminTab::Overview, "Overview", &body)
+    box_panel("Access", &body)
 }
 
 /// The panel that says whether external sign-in is on, which service it uses and what happens to

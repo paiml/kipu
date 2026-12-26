@@ -160,7 +160,7 @@ fn bearer_challenge(state: &AppState, detail: &str) -> Response {
 }
 
 /// The response with the `WWW-Authenticate: Bearer` challenge added.
-fn with_bearer_challenge(mut response: Response) -> Response {
+pub(crate) fn with_bearer_challenge(mut response: Response) -> Response {
     response
         .headers_mut()
         .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));

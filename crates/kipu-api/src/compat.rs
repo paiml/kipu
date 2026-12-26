@@ -41,6 +41,7 @@ const INTERNAL: &str = "The request could not be completed. Try again later.";
 const READ_ONLY: &str = "This address is read-only. Use kipu push.";
 const UNKNOWN_PATH: &str = "This address does not exist.";
 const BAD_TOKEN: &str = "Invalid credentials in Authorization header";
+const SIGN_IN_REQUIRED: &str = "Sign in, or send a valid API token with the request.";
 const SETUP_REQUIRED: &str =
     "This instance has not been set up yet. Unlock it with the one-time token first.";
 
@@ -107,6 +108,15 @@ impl HfError {
     /// A bearer token that is malformed, unknown, expired or not usable.
     pub(crate) const fn bad_token() -> Self {
         Self::new(StatusCode::UNAUTHORIZED, "InvalidToken", BAD_TOKEN)
+    }
+
+    /// The instance lets nobody browse without signing in.
+    pub(crate) const fn sign_in_required() -> Self {
+        Self::new(
+            StatusCode::UNAUTHORIZED,
+            "Unauthenticated",
+            SIGN_IN_REQUIRED,
+        )
     }
 
     /// The instance has not finished first-run setup.

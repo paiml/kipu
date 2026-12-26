@@ -7,19 +7,11 @@ use maud::{html, Markup};
 
 use crate::components::{
     banner, box_panel, hidden_input, page_title, select_field, submit_button, tabs, text_field,
-    BannerKind, ButtonVariant, Field, SelectField, Tab,
+    BannerKind, ButtonVariant, Field, SelectField, Tab, VISIBILITY_CHOICES,
 };
 use crate::layout::{page_for, Viewer};
 use crate::model_chrome::{model_header, Section};
 use crate::models::{full_name, model_path, ModelHeader};
-
-/// Visibility choices of the settings form, as `(keyword, label)` pairs.
-const VISIBILITY_CHOICES: [(&str, &str); 4] = [
-    ("public", "Public"),
-    ("view_only", "View-only"),
-    ("internal", "Internal"),
-    ("private", "Private"),
-];
 
 /// The sub-tabs under the Settings tab: which part of the settings a page shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

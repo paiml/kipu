@@ -9,6 +9,7 @@ use kipu_core::Visibility;
 use kipu_meta::PSEUDONYM_PREFIX;
 
 use crate::config::normalize_base_url;
+use crate::models::CREATABLE;
 use crate::setup::SetupAnswers;
 use crate::wizard::SetupForm;
 
@@ -30,7 +31,7 @@ const MISMATCH_MESSAGE: &str = "The two passwords do not match.";
 const BASE_URL_MESSAGE: &str = "Use an http:// or https:// address with a host name.";
 const ANONYMOUS_MESSAGE: &str = "Leave empty for off, or tick the box to allow anonymous access.";
 const ORG_MESSAGE: &str = "Type admins or members.";
-const VISIBILITY_MESSAGE: &str = "Type one of public, view_only, internal, gated or private.";
+const VISIBILITY_MESSAGE: &str = "Choose public, view_only, internal or private.";
 
 /// One invalid form field and the message to show beside it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -163,13 +164,16 @@ pub fn parse_org_creation(raw: Option<&str>) -> Result<OrgCreation, FieldError> 
     }
 }
 
-/// Default visibility: blank is `private`, anything else must name a visibility level.
+/// Default visibility: blank is `private`, anything else must name a level that a model can be
+/// created with.
 pub fn parse_visibility(raw: Option<&str>) -> Result<Visibility, FieldError> {
     match raw.map(str::trim).unwrap_or_default() {
         "" => Ok(Visibility::Private),
         text => text
             .parse::<Visibility>()
-            .map_err(|_| FieldError::new("default_visibility", VISIBILITY_MESSAGE)),
+            .ok()
+            .filter(|level| CREATABLE.contains(level))
+            .ok_or_else(|| FieldError::new("default_visibility", VISIBILITY_MESSAGE)),
     }
 }
 
@@ -334,6 +338,7 @@ mod tests {
             Ok(Visibility::ViewOnly)
         );
         assert!(parse_visibility(Some("view-only")).is_err());
+        assert!(parse_visibility(Some("gated")).is_err());
     }
 
     #[test]
