@@ -27,6 +27,9 @@ pub enum CoreError {
     /// A key was not in a form that is accepted.
     #[error("{0}")]
     InvalidKey(&'static str),
+    /// The writer produced bytes that the reader refuses.
+    #[error("manifest does not read back: {0}")]
+    ManifestNotReadBack(String),
     /// An unknown enum value was supplied.
     #[error("unknown value: {0}")]
     UnknownValue(String),
